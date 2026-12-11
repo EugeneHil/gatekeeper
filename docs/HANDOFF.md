@@ -43,3 +43,7 @@ The local Bridger checkout at 14cf0b5 contained a tunnel placeholder. Recheck th
 Obtain explicit rollout approval before touching the live network. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.
 
 Guardian reference material is optional for orientation. See guardian-server/CLAUDE.md, its .github/workflows and docs/vps-setup.md, guardian-core/tooling/github and bridger/docs/superpowers. Apply this repository's private settings and service names.
+
+## GK-3 progress
+
+The domain policy engine and its store exist in src/policy with 23 passing unit tests, including the atomic file activation with rollback and the RPZ renderer that follows the Proposed ADR 0002 decision. [ADR 0003](adr/0003-test-framework.md) and [ADR 0004](adr/0004-json-library.md) propose GoogleTest and nlohmann_json through the same FetchContent pins Guardian uses. Live DNS behavior (A and AAAA records, cache invalidation, upstream failure versus block) remains open for the resolver lab.

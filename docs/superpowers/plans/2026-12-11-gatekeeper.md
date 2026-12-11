@@ -27,6 +27,8 @@ See the [handoff](../../HANDOFF.md) for the approved Windows topology, port assi
 - [ ] Test A and AAAA queries with controlled upstream records. Return NXDOMAIN for blocked names. Verify cache invalidation on policy changes and distinguish upstream failure from a block.
 - [ ] Extend .github/workflows/ci.yml with host builds, Windows and macOS coverage where supported, Debug and Release tests, warnings as errors, clang-format, clang-tidy and the Guardian 80% line coverage gate. Run CMake presets, CTest and scripts/coverage.sh before the PR.
 
+Progress 2026-12-11: the policy engine, the validating store with last-valid retention, atomic file activation and the RPZ renderer are implemented and covered by 23 unit tests; [ADR 0003](../../adr/0003-test-framework.md) and [ADR 0004](../../adr/0004-json-library.md) propose the test framework and JSON library. CI runs the Windows and macOS builds. The third item stays open: A and AAAA classification against controlled upstream records, cache invalidation and the upstream-failure-versus-block distinction need the resolver lab from GK-2.
+
 ## GK-4 · Management and pilot on Mac and iPhone
 
 - [ ] Test SQLite migration and rollback, then persist versioned policies and aggregate counters. Reject invalid updates atomically and retain the last good version across restarts.
