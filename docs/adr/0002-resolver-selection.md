@@ -3,8 +3,12 @@
 ## Status
 
 Proposed (2026-12-11). Accept it only after the verification list passes in
-the lab. Facts below were read from the listed sources on 2026-12-11. Anything
-the sources do not state is marked unverified.
+the lab. A loopback run on macOS with Unbound 1.22.0 passed items 3 to 6 of
+that list on the same day and corrected the decision in three places. It was
+not Windows and not 1.26.3, so the record stays Proposed. Facts below were
+read from the listed sources on 2026-12-11. Anything the sources do not state
+is marked unverified. Facts marked observed come from that run, recorded in
+[the lab transcript](../../tests/integration/dns/transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md).
 
 ## Context
 
@@ -36,16 +40,17 @@ Versions are the latest releases on 2026-12-11.
 
 ## Comparison
 
-Documented facts only. Each one still has to be confirmed on the host.
+Documented facts only, with observations from the loopback run on Unbound
+1.22.0 marked observed. Each one still has to be confirmed on the host.
 
 | # | Unbound | CoreDNS | Technitium DNS Server | blocky |
 | --- | --- | --- | --- | --- |
 | R1 | Service install and remove tools ship in the source tree | Plain executable, needs a service host | Installer | Plain executable, needs a service host |
-| R2 | RPZ: `CNAME .` answers NXDOMAIN, `CNAME rpz-passthru.` lets the query continue | Name missing from a served zone; reply unverified | Block lists; reply type unverified | `nxDomain` block type |
+| R2 | RPZ: `CNAME .` answers NXDOMAIN, `CNAME rpz-passthru.` lets the query continue. Observed: a bare trigger matches one name, a wildcard trigger its children. | Name missing from a served zone; reply unverified | Block lists; reply type unverified | `nxDomain` block type |
 | R3 | RPZ client-IP trigger, `view` sections selected by `access-control-view`, `tags` | `view` and `acl` plugins | Per-client block lists need the Advanced Blocking app, configured in JSON | Allow and deny lists per client group |
-| R4 | Zone file on disk. `unbound-control reload` reads the config fresh, RPZ zones included | Zone files, rescanned every minute by default, on SOA serial change or mtime | State inside the resolver, changed through its API | YAML file; reload path unverified |
-| R5 | `log-queries`, `log-replies` and `rpz-log` default to no | Logging is the opt-in `log` plugin | Built-in query logging; default unverified | Unverified |
-| R6 | UDP and TCP on by default. `reload` flushes the cache | `cache` plugin | Unverified | Unverified |
+| R4 | Zone file on disk. `unbound-control reload` reads the config fresh, RPZ zones included. Observed: the file is read again at the same SOA serial, `unbound-checkconf` parses it, and a reload that meets an unreadable file stops the resolver. | Zone files, rescanned every minute by default, on SOA serial change or mtime | State inside the resolver, changed through its API | YAML file; reload path unverified |
+| R5 | `log-queries`, `log-replies` and `rpz-log` default to no. Observed: no query name reached the default log. | Logging is the opt-in `log` plugin | Built-in query logging; default unverified | Unverified |
+| R6 | UDP and TCP on by default. `reload` flushes the cache. Both observed. | `cache` plugin | Unverified | Unverified |
 | R7 | Permissive | Permissive | Copyleft, workable only as a separate process | Permissive |
 
 ## Decision
@@ -57,20 +62,35 @@ manifest.
 - Bind to 192.168.137.1 only, allow 192.168.137.0/24 and refuse all other
   clients.
 - Gatekeeper writes the policy as RPZ zone files. Two `rpz:` sections load
-  them, exceptions first: Unbound applies sections in order and a PASSTHRU
-  match ends the lookup, so an exception must be able to win.
-- Gatekeeper validates a candidate policy, writes each file under a temporary
-  name, renames it into place and runs `unbound-control reload`. On any
-  error it restores the previous files and reloads again.
+  them, exceptions first. Unbound reads the sections in order and the first
+  match decides, so an exception wins over a block whatever its specificity.
+  Gatekeeper therefore rejects an exception that covers a blocked name.
+- Every rule is two records. A bare trigger matches one name and a wildcard
+  trigger its children at any depth. The owner name ends with the RPZ zone
+  name, because Unbound refuses a trigger outside its zone.
+- Gatekeeper validates a candidate policy with `unbound-checkconf` on a config
+  that points at the candidate files. Only then does it rename them into
+  place, run `unbound-control reload` and confirm that the daemon answers on
+  the control channel. On 1.22.0 a reload that meets an unreadable policy
+  file stopped the resolver while `reload` still answered `ok`, so the
+  validation comes first. On any error it restores the previous files, and if
+  the daemon is gone it starts the service again.
+- `module-config` includes `respip`. Observed on 1.22.0: without it Unbound
+  refuses to start with RPZ.
 - Keep `log-queries`, `log-replies` and `rpz-log` at no. Aggregate counters
   stay in Gatekeeper.
 
-Untested sketch of the two policy records:
+The policy records, observed on Unbound 1.22.0:
 
 ```
-safe.example.test.exceptions.rpz.gatekeeper.test.  CNAME  rpz-passthru.
-example.test.blocks.rpz.gatekeeper.test.           CNAME  .
+safe.example.test.exceptions.rpz.gatekeeper.test.   CNAME  rpz-passthru.
+*.safe.example.test.exceptions.rpz.gatekeeper.test.  CNAME  rpz-passthru.
+example.test.blocks.rpz.gatekeeper.test.             CNAME  .
+*.example.test.blocks.rpz.gatekeeper.test.           CNAME  .
 ```
+
+With only the bare block record, `example.test` answered NXDOMAIN while
+`www.example.test` was forwarded.
 
 Rejected:
 
@@ -107,6 +127,19 @@ Rejected:
 7. Record the installed version, the verified installer signature, the
    configuration and a DNSSEC validation choice in the lab fixture.
 
+Status on 2026-12-11. The loopback run is macOS with Unbound 1.22.0, behind
+no tunnel.
+
+| Item | Loopback run | Still open in the live lab |
+| --- | --- | --- |
+| 1 | Partly. The listener exits when its address is absent. | Windows service, boot, wg-server |
+| 2 | Partly. UDP and TCP on loopback, no listener on `::1`. | Peer at 192.168.137.2, probe from 203.0.113.10 |
+| 3 | Passed with the two-record form above. | Repeat on 1.26.3 |
+| 4 | Passed. SERVFAIL after 1.6 s, recovery without a restart. | Repeat with a public upstream |
+| 5 | Passed with validation before the reload. Without it the resolver stops. | Repeat on 1.26.3 |
+| 6 | Passed for query names. A client address cannot be told from the listener address on loopback. | Repeat with the peer address |
+| 7 | Version, configuration and the lab DNSSEC choice are in the fixture. | Installer signature, service configuration, pilot DNSSEC choice |
+
 ## Consequences
 
 - Unbound becomes a second service on the host, beside GatekeeperServer.
@@ -120,11 +153,20 @@ Rejected:
 - The control channel needs its own TLS setup on the host. Verify it in the
   lab and keep it on the loopback interface.
 - If Unbound fails verification, supersede this record with CoreDNS or blocky.
+- Each rule occupies two RPZ records.
+- A blocked NXDOMAIN carries no SOA, while an upstream NXDOMAIN does. Its
+  effect on client caching is unverified.
+- The lab configuration differs from the pilot configuration in four settings,
+  each commented in `tests/integration/dns/unbound.conf.in`: no user switch
+  and no chroot, no validator, `test.` transparent because Unbound serves
+  that zone from a built-in static zone, and `do-not-query-localhost: no` for
+  an upstream on loopback.
 
 ## Sources
 
 - Unbound download page, Windows section: https://nlnetlabs.nl/projects/unbound/download/
 - `unbound.conf(5)`, `rpz:` section, `view:` and logging options: https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound.conf.html
+- `unbound.conf(5)` of Unbound 1.22.0, installed with the Homebrew build, read for the default `local-zone` contents and `do-not-query-localhost`
 - `unbound-control(8)`, `reload` and `fast_reload`: https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound-control.html
 - Unbound Windows service sources: https://github.com/NLnetLabs/unbound/tree/master/winrc
 - CoreDNS release assets: https://github.com/coredns/coredns/releases/tag/v1.15.0

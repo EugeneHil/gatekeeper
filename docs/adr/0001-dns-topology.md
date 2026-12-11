@@ -13,10 +13,12 @@ Guardian Server and WireGuard, with its own config, database, logs and
 rollback. Every approved value below comes from the
 [handoff](../HANDOFF.md).
 
-Pilot addresses are the approved private baseline. Examples and unverified
-values use the documentation ranges of RFC 5737 and the reserved names of
-RFC 6761. The public VPN endpoint, real domain names, profiles and keys never
-enter this document.
+The plan asks to use synthetic addresses. The owner read that rule on
+2026-12-11 as covering examples and probes: the pilot addresses keep the
+approved private baseline, while examples, unverified values and probes use
+the documentation ranges of RFC 5737 and the reserved names of RFC 6761. The
+public VPN endpoint, real domain names, profiles and keys never enter this
+document.
 
 ## Topology
 
@@ -79,6 +81,20 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
 | Device behind 192.168.137.2 and the routes Bridger installs | Inspect the opt-in Mac and iPhone |
 | Client IPv6 path that could bypass the tunnel | Observe DNS traffic on both clients |
 | Ports 53 and 9444 still free on 192.168.137.1 | Repeat the exclusive bind before installation |
+
+Bridger cannot answer the two client rows yet. On 2026-12-11 its `develop`
+branch (c999e00) held no client code, and the open native foundation PR
+(539022a) added a placeholder view without a tunnel provider, DNS or route
+code. Nothing imports DNS or routes from a profile so far.
+
+Local evidence, 2026-12-11: on loopback with Unbound 1.22.0 the resolver
+bound only its configured address, and one configured with an address the
+host did not have exited with `can't bind socket` instead of listening
+elsewhere. Blocked names answered NXDOMAIN over UDP and TCP while an upstream
+outage answered SERVFAIL. See [the lab
+transcript](../../tests/integration/dns/transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md).
+That run was not on Windows and not behind a tunnel, so it closes none of the
+rows above.
 
 Known limits: DNS queries show lookups, not page visits. Browser encrypted DNS
 and cached answers can bypass domain decisions. Full URL filtering, HTTPS

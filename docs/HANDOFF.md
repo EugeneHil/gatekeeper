@@ -4,7 +4,7 @@
 
 The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. Application development starts at GK-2 after PR #1 lands. Read [AGENTS.md](../AGENTS.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
 
-[ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound from documentation alone. Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 before accepting that choice or superseding it.
+[ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound. A loopback run on macOS with Unbound 1.22.0 passed the resolver checks that need no tunnel; its transcript is in [tests/integration/dns](../tests/integration/dns). Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 on the host before accepting that choice or superseding it.
 
 Use Russian with the owner and English in Git. For authorized GitHub work use EugeneHil and commit as EugeneHil <7253357+EugeneHil@users.noreply.github.com>. Keep EugeneHil/gatekeeper private. Never run Guardian's public bootstrap script. Verify visibility and the current base before pushing.
 
@@ -38,7 +38,9 @@ No Gatekeeper service, listener, firewall rule or client change has been deploye
 
 Open a GK-2 PR with docs/adr/0001-dns-topology.md, a resolver decision record, an isolated tests/integration/dns fixture and a reproducible test transcript with synthetic names and addresses. Use a disposable lab, keeping the live VPS out of CI. Evaluate Windows support, license, DNS over TCP and UDP, client identity preservation, policy reload, caching and failure recovery. Record an ADR before adding SQLite or any other dependency.
 
-The local Bridger checkout at 14cf0b5 contained a tunnel placeholder. Recheck the latest client before relying on profile import. Prove the lab with a controlled WireGuard client if Bridger is pending. Keep the two-device acceptance items open until tested on actual Mac and iPhone clients with separate peer addresses. Never copy a live profile or key into the repository. Test DNS selection, routes to the resolver, A and AAAA, reconnect and rollback. Browser encrypted DNS and cached answers can bypass domain decisions.
+On 2026-12-11 Bridger on GitHub had no tunnel code. Its `develop` branch (c999e00) held documents and tooling only, and the open native foundation PR (539022a) added a placeholder view without a tunnel provider, DNS or route code. Nothing imports DNS or routes from a profile yet. Recheck the client before relying on profile import. Prove the lab with a controlled WireGuard client if Bridger is pending. Keep the two-device acceptance items open until tested on actual Mac and iPhone clients with separate peer addresses. Never copy a live profile or key into the repository. Test DNS selection, routes to the resolver, A and AAAA, reconnect and rollback. Browser encrypted DNS and cached answers can bypass domain decisions.
+
+The [DNS fixture](../tests/integration/dns/README.md) gives the commands for the resolver host, `run.py serve --listen 192.168.137.1 --port 53 --allow 192.168.137.0/24`, and for a peer, `run.py probe --target 192.168.137.1:53`. It needs Unbound and Python on the host. Neither command has run on the host or through the tunnel. Its loopback run already changed the resolver record: each policy rule needs two RPZ records, and Gatekeeper has to run `unbound-checkconf` on a candidate before every reload.
 
 ## Pilot and recovery
 

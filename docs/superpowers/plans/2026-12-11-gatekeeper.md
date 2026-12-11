@@ -20,7 +20,7 @@ See the [handoff](../../HANDOFF.md) for the approved Windows topology, port assi
 - [ ] In tests/integration/dns, show a failing private resolution probe. Bind a lab resolver to the tunnel address, restrict UDP and TCP 53 to VPN peers, and route that address through the tunnel. Verify both transports from a peer and rejection from outside.
 - [ ] Confirm the VPN endpoint resolves before connection and the prior resolver returns after disconnect. Commit the reproducible lab fixture and results.
 
-Progress 2026-12-11: [ADR 0001](../../adr/0001-dns-topology.md) and [ADR 0002](../../adr/0002-resolver-selection.md) are drafted from documentation alone and remain Proposed. Host confirmation, the tests/integration/dns fixture and transcript, and the Bridger checks on Mac and iPhone are still open, so no item above is complete.
+Progress 2026-12-11: [ADR 0001](../../adr/0001-dns-topology.md) and [ADR 0002](../../adr/0002-resolver-selection.md) remain Proposed. The `tests/integration/dns` fixture ran on loopback on macOS with Unbound 1.22.0 and passed 23 checks, recorded in [its transcript](../../../tests/integration/dns/transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md). That run changed the resolver record twice: each rule needs a bare and a wildcard RPZ record, and a policy file has to pass `unbound-checkconf` before its reload, because a reload with an unreadable file stopped the resolver. Bridger has no tunnel code yet: its `develop` branch and the open native foundation PR hold a placeholder view. No item above is complete. Each one still needs the host, the tunnel or the clients.
 
 ## GK-3 · Deliver one domain policy
 
