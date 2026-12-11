@@ -63,6 +63,7 @@ def run_collector(answers):
     return stream.buffer.getvalue().decode("utf-8"), code
 
 
+@unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
 class ReportTests(unittest.TestCase):
     def test_each_query_becomes_a_table_of_its_rows(self):
         report, _ = run_collector(ANSWERS)
@@ -98,6 +99,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+@unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
 class FailureTests(unittest.TestCase):
     def test_a_query_that_failed_is_reported_and_the_others_still_run(self):
         answers = [Answer("Get-NetNat", error="Get-NetNat : The term is not recognized")] + ANSWERS

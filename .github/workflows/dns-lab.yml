@@ -1,0 +1,46 @@
+name: DNS lab
+on:
+  pull_request:
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+  push:
+    branches: [develop]
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Lab tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Unbound on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unbound
+          unbound -V
+      - name: Install Unbound on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $setup = Join-Path $env:RUNNER_TEMP "unbound_setup_1.26.3.exe"
+          Invoke-WebRequest -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe" -OutFile $setup
+          # The log of this step is the record of the installer signature.
+          $signature = Get-AuthenticodeSignature $setup
+          Write-Host "installer signature: $($signature.Status) ($($signature.StatusMessage))"
+          Write-Host "signer: $($signature.SignerCertificate.Subject)"
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          Get-ChildItem "C:\Program Files\Unbound" -Name
+          & "C:\Program Files\Unbound\unbound.exe" -V
+      - name: Run the lab tests
+        shell: bash
+        run: |
+          python --version
+          openssl version
+          python tests/integration/dns/run_tests.py

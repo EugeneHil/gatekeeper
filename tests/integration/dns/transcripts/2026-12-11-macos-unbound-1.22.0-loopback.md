@@ -14,7 +14,7 @@ Loopback on one host. This is not Windows, not a WireGuard tunnel and not the pi
 | Control channel | 127.0.0.1 port 8953 |
 | Host | macOS-27.0-arm64-arm-64bit-Mach-O, arm64 |
 | Python | 3.15.0 |
-| Run at | 2026-12-11 21:36 +03 |
+| Run at | 2026-12-11 22:27 +03 |
 
 ## Checks
 
@@ -24,7 +24,7 @@ Each check states what the design relies on and what this build did.
 | --- | --- | --- | --- | --- |
 | L1 | Private resolution probe fails before the resolver starts | no answer | no answer: Connection refused | PASS |
 | L2 | Listener fails closed when its address is absent | unbound exits, no answer on port 5303 | absent.conf exited with code 1: error: can't bind socket: Can't assign requested address for 192.0.2.1 port 5303 fatal error: could not open ports; 127.0.0.1 UDP: no answer: Connection refused; 127.0.0.1 TCP: no answer: Connection refused; ::1 UDP: no answer: Connection refused; ::1 TCP: no answer: Connection refused | PASS |
-| L3 | Resolver listens on its configured address only | no answer on ::1, no wildcard socket | otherexample.test A UDP: no answer: Connection refused; otherexample.test A TCP: no answer: Connection refused; resolver sockets: TCP 127.0.0.1:8953, UDP 127.0.0.1:5302, TCP 127.0.0.1:5302 | PASS |
+| L3 | Resolver listens on its configured address only | no answer on ::1, no wildcard socket | ::1 UDP: no answer: Connection refused; ::1 TCP: no answer: Connection refused; resolver sockets: UDP 127.0.0.1:5302, TCP 127.0.0.1:8953, TCP 127.0.0.1:5302 | PASS |
 | L4 | Allowed name is forwarded over UDP and TCP | NOERROR with the upstream address | otherexample.test A UDP: NOERROR A=198.51.100.30; otherexample.test A TCP: NOERROR A=198.51.100.30; otherexample.test AAAA UDP: NOERROR AAAA=2001:db8:1::30; otherexample.test AAAA TCP: NOERROR AAAA=2001:db8:1::30 | PASS |
 | L5 | Blocked name answers NXDOMAIN over UDP and TCP | NXDOMAIN | example.test A UDP: NXDOMAIN, no answer records; example.test A TCP: NXDOMAIN, no answer records; example.test AAAA UDP: NXDOMAIN, no answer records; example.test AAAA TCP: NXDOMAIN, no answer records; EXAMPLE.test A UDP: NXDOMAIN, no answer records; EXAMPLE.test A TCP: NXDOMAIN, no answer records | PASS |
 | L6 | Children of a blocked name answer NXDOMAIN over UDP and TCP | NXDOMAIN | www.example.test A UDP: NXDOMAIN, no answer records; www.example.test A TCP: NXDOMAIN, no answer records; deep.www.example.test A UDP: NXDOMAIN, no answer records; deep.www.example.test A TCP: NXDOMAIN, no answer records | PASS |

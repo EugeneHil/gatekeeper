@@ -4,6 +4,7 @@ import glob
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -174,6 +175,7 @@ class ListenerScopeTests(unittest.TestCase):
         self.assertEqual(run.other_addresses("::1"), ("127.0.0.1",))
 
 
+@unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
 class WindowsSocketsTests(unittest.TestCase):
     LISTENING = "192.168.137.1:53"
 
@@ -227,6 +229,7 @@ class WildcardTests(unittest.TestCase):
         self.assertFalse(run.wildcard("not listed: Get-NetUDPEndpoint : Access is denied", 5302))
 
 
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
 class LogReviewTests(unittest.TestCase):
     START = "[1] unbound[7:0] info: start of service (unbound 1.22.0).\n"
 
@@ -265,7 +268,8 @@ class ShutdownTests(unittest.TestCase):
             lab = self.lab(tmp, "local")
             lab.write_files()
             lab.start_upstream()
-            control, lab.control = lab.control, shutil.which("false")
+            # The interpreter fails on "-c <path> status" and stops nothing.
+            control, lab.control = lab.control, sys.executable
             try:
                 with mock.patch.object(run, "STOP_SECONDS", 1):
                     report = run.Report([])
@@ -325,8 +329,9 @@ class LabSetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sbin = os.path.join(tmp, "sbin")
             os.mkdir(sbin)
-            for name in ("unbound", "unbound-control", "unbound-checkconf"):
-                os.symlink(os.path.join(SBIN, name), os.path.join(sbin, name))
+            for name in run.UNBOUND_PROGRAMS:
+                source = run.Lab.binary(SBIN, name)
+                shutil.copy(source, os.path.join(sbin, os.path.basename(source)))
             lab = run.Lab(run.parse_args(["local", "--sbindir", sbin, "--workdir", os.path.join(tmp, "lab")]))
             self.assertEqual(os.path.dirname(lab.control), sbin)
 

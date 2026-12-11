@@ -65,6 +65,7 @@ MANY = '[{"LocalAddress":"127.0.0.1","LocalPort":5302},{"LocalAddress":"0.0.0.0"
 ONE = '{"LocalAddress":"192.168.137.1","LocalPort":53}'
 
 
+@unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
 class QueryTests(unittest.TestCase):
     def test_many_rows_come_back_in_order(self):
         with powershell_on_path([Answer("ManyRows", out=MANY)]):
