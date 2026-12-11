@@ -18,6 +18,7 @@ SOA = (
 
 SBIN = os.environ.get("UNBOUND_SBIN") or os.path.dirname(shutil.which("unbound") or "")
 UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound"))
+OPENSSL_INSTALLED = bool(shutil.which("openssl"))
 
 
 class DescribeTests(unittest.TestCase):
@@ -117,6 +118,50 @@ class TranscriptTests(unittest.TestCase):
         self.assertTrue(report.passed)
         report.check("Two", "", "", False)
         self.assertFalse(report.passed)
+
+
+class LabSetupTests(unittest.TestCase):
+    @staticmethod
+    def lab(tmp):
+        return run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_the_lab_needs_only_the_resolver_and_its_two_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            os.mkdir(sbin)
+            for name in ("unbound", "unbound-control", "unbound-checkconf"):
+                os.symlink(os.path.join(SBIN, name), os.path.join(sbin, name))
+            lab = run.Lab(run.parse_args(["local", "--sbindir", sbin, "--workdir", os.path.join(tmp, "lab")]))
+            self.assertEqual(os.path.dirname(lab.control), sbin)
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_without_openssl_the_lab_names_what_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.environ["PATH"]
+            os.environ["PATH"] = ""
+            try:
+                lab = self.lab(tmp)
+                with self.assertRaisesRegex(run.LabError, "openssl is not on PATH"):
+                    lab.create_control_certificates()
+            finally:
+                os.environ["PATH"] = saved
+
+    @unittest.skipUnless(UNBOUND_INSTALLED and OPENSSL_INSTALLED, "unbound or openssl is not installed")
+    def test_a_failing_openssl_step_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp)
+            os.mkdir(lab.path("unbound_server.key"))
+            with self.assertRaisesRegex(run.LabError, "openssl genrsa failed"):
+                lab.create_control_certificates()
+
+    @unittest.skipUnless(UNBOUND_INSTALLED and OPENSSL_INSTALLED, "unbound or openssl is not installed")
+    def test_the_control_keys_are_not_readable_by_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp)
+            lab.create_control_certificates()
+            for name in ("unbound_server.key", "unbound_control.key"):
+                self.assertEqual(os.stat(lab.path(name)).st_mode & 0o007, 0, name)
 
 
 @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")

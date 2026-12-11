@@ -43,6 +43,40 @@ ALLOW_RECORD = "%s\t300\tIN\tCNAME\trpz-passthru.\n"
 ABSENT_ADDRESS = "192.0.2.1"
 SILENT = "SILENT"
 MALFORMED_LINE = "this line is not a DNS record\n"
+UNBOUND_PROGRAMS = ("unbound", "unbound-control", "unbound-checkconf")
+
+# The control channel certificates follow unbound-control-setup.sh: the same files, key size,
+# lifetime, names and requests. The lab calls openssl itself instead of that script, so that
+# Windows needs neither the script nor unbound-control-setup.cmd.
+CONTROL_FILES = ("unbound_server.key", "unbound_server.pem", "unbound_control.key", "unbound_control.pem")
+CONTROL_KEY_BITS = "3072"
+CONTROL_DAYS = "7200"
+SERVER_REQUEST = """[req]
+default_bits=3072
+default_md=sha256
+prompt=no
+distinguished_name=req_distinguished_name
+x509_extensions=v3_ca
+[req_distinguished_name]
+commonName=unbound
+[v3_ca]
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always,issuer:always
+basicConstraints=critical,CA:TRUE,pathlen:0
+subjectAltName=DNS:unbound
+"""
+CLIENT_REQUEST = """[req]
+default_bits=3072
+default_md=sha256
+prompt=no
+distinguished_name=req_distinguished_name
+req_extensions=v3_req
+[req_distinguished_name]
+commonName=unbound-control
+[v3_req]
+basicConstraints=critical,CA:FALSE
+subjectAltName=DNS:unbound-control
+"""
 
 FIRST_CHECK = "Private resolution probe fails before the resolver starts"
 LAST_CHECK = "Default resolver log holds no query names"
@@ -267,9 +301,8 @@ class Lab(Target):
         self.workdir = options.workdir or tempfile.mkdtemp(prefix="gatekeeper-dns-")
         os.makedirs(os.path.join(self.workdir, "policy"), exist_ok=True)
         sbin = options.sbindir or self.find_sbindir()
-        self.unbound, self.control, self.checkconf, self.setup = (
-            self.binary(sbin, name) for name in ("unbound", "unbound-control", "unbound-checkconf", "unbound-control-setup")
-        )
+        self.unbound, self.control, self.checkconf = (self.binary(sbin, name) for name in UNBOUND_PROGRAMS)
+        self.openssl = shutil.which("openssl")
         self.upstream_host = "::1" if ":" in options.listen else "127.0.0.1"
         self.resolver_conf = self.path("resolver.conf")
         self.upstream_conf = self.path("upstream.conf")
@@ -294,6 +327,10 @@ class Lab(Target):
 
     def path(self, name):
         return os.path.join(self.workdir, name)
+
+    def holds(self, name):
+        """Whether the work directory holds name as a file."""
+        return os.path.isfile(self.path(name))
 
     def zone_path(self, zone):
         return self.path(os.path.join("policy", zone + ".rpz"))
@@ -339,14 +376,49 @@ class Lab(Target):
             shutil.copy(os.path.join(HERE, "policy", zone + ".rpz"), self.zone_path(zone))
         self.create_control_certificates()
 
+    def run_openssl(self, *arguments, stdin=None):
+        """Run one openssl command inside the work directory and return its standard output."""
+        done = subprocess.run(
+            [self.openssl] + list(arguments), cwd=self.workdir, input=stdin, capture_output=True, timeout=60
+        )
+        if done.returncode != 0:
+            detail = " ".join(done.stderr.decode("utf-8", "replace").split())
+            raise LabError("openssl %s failed: %s" % (arguments[0], detail[-300:] or "exit %d" % done.returncode))
+        return done.stdout
+
     def create_control_certificates(self):
-        names = ("unbound_server.key", "unbound_server.pem", "unbound_control.key", "unbound_control.pem")
-        if all(os.path.exists(self.path(name)) for name in names):
+        """Create the control channel certificates with openssl alone, as unbound-control-setup.sh does.
+
+        unbound-control-setup.cmd is not used. Each of its steps ends in `command || echo message
+        && exit 1`, which cmd runs as (command || echo) && exit 1, so a successful step exits 1.
+        """
+        server_key, server_pem, control_key, control_pem = CONTROL_FILES
+        if all(self.holds(name) for name in CONTROL_FILES):
             return
-        done = subprocess.run([self.setup, "-d", self.workdir], capture_output=True, universal_newlines=True, timeout=60)
-        if done.returncode != 0 or not all(os.path.exists(self.path(name)) for name in names):
-            output = (done.stderr.strip() or done.stdout.strip())[-300:]
-            raise LabError("unbound-control-setup could not create the control certificates: %s" % output)
+        if not self.openssl:
+            raise LabError("openssl is not on PATH; the lab uses it to create the control certificates")
+        trust = "unbound_server_trust.pem"
+        write(self.path("server.cnf"), SERVER_REQUEST)
+        write(self.path("client.cnf"), CLIENT_REQUEST)
+        for key in (server_key, control_key):
+            if not self.holds(key):
+                self.run_openssl("genrsa", "-out", key, CONTROL_KEY_BITS)
+        if not self.holds(server_pem):
+            self.run_openssl(
+                "req", "-new", "-x509", "-key", server_key, "-config", "server.cnf", "-days", CONTROL_DAYS, "-out", server_pem
+            )
+        if not self.holds(control_pem):
+            self.run_openssl("x509", "-addtrust", "serverAuth", "-in", server_pem, "-out", trust)
+            request = self.run_openssl("req", "-new", "-config", "client.cnf", "-key", control_key)
+            self.run_openssl(
+                "x509", "-req", "-days", CONTROL_DAYS, "-CA", trust, "-CAkey", server_key, "-CAcreateserial",
+                "-sha256", "-extfile", "client.cnf", "-extensions", "v3_req", "-out", control_pem, stdin=request,
+            )
+            os.remove(self.path(trust))
+            os.remove(self.path("unbound_server_trust.srl"))
+        for key in (server_key, control_key):
+            if os.name == "posix":
+                os.chmod(self.path(key), 0o600)
 
     def environment(self):
         version = unbound_version(self.unbound)
@@ -776,7 +848,7 @@ def parse_args(argv):
     commands = parser.add_subparsers(dest="mode", required=True)
     for name in ("local", "serve"):
         command = commands.add_parser(name)
-        command.add_argument("--sbindir", help="directory with unbound, unbound-control, unbound-checkconf and unbound-control-setup")
+        command.add_argument("--sbindir", help="directory with unbound, unbound-control and unbound-checkconf")
         command.add_argument("--listen", default="127.0.0.1", help="address the resolver binds; never a wildcard (default: 127.0.0.1)")
         command.add_argument("--port", type=int, default=5302, help="resolver port (default: 5302)")
         command.add_argument("--allow", default="127.0.0.0/8", help="clients allowed to query, as a CIDR range (default: 127.0.0.0/8)")
