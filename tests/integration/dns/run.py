@@ -49,6 +49,7 @@ ALLOW_RECORD = "%s\t300\tIN\tCNAME\trpz-passthru.\n"
 ABSENT_ADDRESS = "192.0.2.1"
 SILENT = "SILENT"
 MALFORMED_LINE = "this line is not a DNS record\n"
+STOP_SECONDS = 10
 UNBOUND_PROGRAMS = ("unbound", "unbound-control", "unbound-checkconf")
 
 # The control channel certificates follow unbound-control-setup.sh: the same files, key size,
@@ -305,11 +306,12 @@ class Lab(Target):
         if ipaddress.ip_address(options.listen).is_unspecified:
             raise LabError("%s is a wildcard address; --listen takes one address of this host" % options.listen)
         self.o = options
+        sbin = options.sbindir or self.find_sbindir()
+        tools = [self.binary(sbin, name) for name in UNBOUND_PROGRAMS]
         self.owns_workdir = not options.workdir
         self.workdir = options.workdir or tempfile.mkdtemp(prefix="gatekeeper-dns-")
         os.makedirs(os.path.join(self.workdir, "policy"), exist_ok=True)
-        sbin = options.sbindir or self.find_sbindir()
-        self.unbound, self.control, self.checkconf = (self.binary(sbin, name) for name in UNBOUND_PROGRAMS)
+        self.unbound, self.control, self.checkconf = tools
         self.openssl = shutil.which("openssl")
         self.upstream_host = "::1" if ":" in options.listen else "127.0.0.1"
         self.resolver_conf = self.path("resolver.conf")
@@ -340,6 +342,15 @@ class Lab(Target):
     def holds(self, name):
         """Whether the work directory holds name as a file."""
         return os.path.isfile(self.path(name))
+
+    def remove_workdir(self):
+        """Remove the temporary directory, with the control keys in it. A directory the lab was given stays."""
+        if not self.owns_workdir:
+            return
+        try:
+            shutil.rmtree(self.workdir)
+        except OSError:
+            print("lab files kept in %s" % self.workdir)
 
     def zone_path(self, zone):
         return self.path(os.path.join("policy", zone + ".rpz"))
@@ -507,7 +518,7 @@ class Lab(Target):
             self.control_command(conf, "stop")
         except (OSError, subprocess.SubprocessError):
             pass
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + STOP_SECONDS
         while time.monotonic() < deadline:
             try:
                 probe()
@@ -517,16 +528,21 @@ class Lab(Target):
         raise LabError("%s did not stop" % name)
 
     def stop_all(self):
+        """Stop both daemons. Raises naming each one that still answers: unbound runs in the
+        background on POSIX, so a daemon unbound-control could not stop stays on its ports."""
+        stuck = []
         for conf, probe in ((self.resolver_conf, self.control_ok), (self.upstream_conf, self.upstream_ok)):
             try:
                 self.stop(conf, probe)
             except LabError:
-                pass
+                stuck.append(os.path.basename(conf))
         for process in self.processes:
             if process.poll() is None:
                 process.kill()
         for handle in self.handles:
             handle.close()
+        if stuck:
+            raise LabError("%s did not stop" % " and ".join(stuck))
 
     def read_log(self, name):
         try:
@@ -845,13 +861,21 @@ def perform_local(options):
     except LabError as error:
         report.check("Lab runs to the end", "no lab error", str(error), False)
     finally:
-        lab.stop_all()
+        shut_down(lab, report)
         if lab.owns_workdir:
             if report.passed and not options.keep:
-                shutil.rmtree(lab.workdir, ignore_errors=True)
+                lab.remove_workdir()
             else:
                 print("lab files kept in %s" % lab.workdir)
     return report
+
+
+def shut_down(lab, report):
+    """Stop both daemons. One that keeps answering becomes a failed check instead of staying silent."""
+    try:
+        lab.stop_all()
+    except LabError as error:
+        report.check("Lab stops both daemons", "both stopped", str(error), False)
 
 
 def perform_probe(host, port, silence=False, timeout=3.0):
@@ -897,6 +921,7 @@ def serve_command(options):
         stopped.wait()
     finally:
         lab.stop_all()
+        lab.remove_workdir()
     return 0
 
 

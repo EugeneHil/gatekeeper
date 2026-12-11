@@ -6,6 +6,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import dnswire
 import run
@@ -19,7 +20,7 @@ SOA = (
 )
 
 SBIN = os.environ.get("UNBOUND_SBIN") or os.path.dirname(shutil.which("unbound") or "")
-UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound"))
+UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound" + run.EXECUTABLE_SUFFIXES[0]))
 OPENSSL_INSTALLED = bool(shutil.which("openssl"))
 
 
@@ -251,6 +252,56 @@ class LogReviewTests(unittest.TestCase):
 
     def test_a_started_log_without_query_names_passes(self):
         self.assertTrue(self.review(self.START).ok)
+
+
+class ShutdownTests(unittest.TestCase):
+    @staticmethod
+    def lab(tmp, *arguments):
+        return run.Lab(run.parse_args(list(arguments) + ["--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_a_daemon_that_keeps_answering_fails_the_lab(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            lab.write_files()
+            lab.start_upstream()
+            control, lab.control = lab.control, shutil.which("false")
+            try:
+                with mock.patch.object(run, "STOP_SECONDS", 1):
+                    report = run.Report([])
+                    run.shut_down(lab, report)
+            finally:
+                lab.control = control
+                lab.stop_all()
+            self.assertEqual([check.name for check in report.checks], ["Lab stops both daemons"])
+            self.assertFalse(report.checks[0].ok)
+            self.assertIn("upstream.conf did not stop", report.checks[0].observed)
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_the_directory_the_lab_created_is_removed_with_its_keys(self):
+        lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN]))
+        workdir = lab.workdir
+        try:
+            lab.write_files()
+            self.assertTrue(os.path.exists(os.path.join(workdir, "unbound_server.key")))
+            lab.remove_workdir()
+            self.assertFalse(os.path.exists(workdir))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    def test_a_directory_the_lab_was_given_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            lab.remove_workdir()
+            self.assertTrue(os.path.isdir(lab.workdir))
+
+    def test_no_directory_is_left_behind_when_the_tools_are_not_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pattern = os.path.join(tempfile.gettempdir(), "gatekeeper-dns-*")
+            before = set(glob.glob(pattern))
+            with self.assertRaisesRegex(run.LabError, "unbound not found"):
+                run.Lab(run.parse_args(["local", "--sbindir", tmp]))
+            self.assertEqual(set(glob.glob(pattern)), before)
 
 
 class ListenAddressTests(unittest.TestCase):
