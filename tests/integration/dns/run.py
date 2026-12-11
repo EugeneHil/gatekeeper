@@ -29,6 +29,10 @@ import dnswire
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SBIN_CANDIDATES = ("/opt/homebrew/sbin", "/usr/local/sbin", "/usr/sbin", "/sbin")
+if os.name == "nt":
+    # The official installer puts every program into this one directory.
+    SBIN_CANDIDATES += (os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Unbound"),)
+EXECUTABLE_SUFFIXES = (".exe",) if os.name == "nt" else ("",)
 # Exceptions come first: Unbound reads RPZ sections in order and the first match decides.
 RPZ_ZONES = {
     "exceptions": "exceptions.rpz.gatekeeper.test.",
@@ -310,16 +314,17 @@ class Lab(Target):
         self.handles = []
 
     @staticmethod
-    def find_sbindir():
+    def find_sbindir(candidates=None, suffixes=EXECUTABLE_SUFFIXES):
+        """The first directory that holds unbound: the directory of the one on PATH, then the usual ones."""
         found = shutil.which("unbound")
-        for candidate in ([os.path.dirname(found)] if found else []) + list(SBIN_CANDIDATES):
-            if os.path.isfile(os.path.join(candidate, "unbound")):
+        for candidate in ([os.path.dirname(found)] if found else []) + list(candidates if candidates is not None else SBIN_CANDIDATES):
+            if any(os.path.isfile(os.path.join(candidate, "unbound" + suffix)) for suffix in suffixes):
                 return candidate
         raise LabError("unbound is not installed; pass --sbindir")
 
     @staticmethod
-    def binary(sbin, name):
-        for suffix in ("", ".exe"):
+    def binary(sbin, name, suffixes=EXECUTABLE_SUFFIXES):
+        for suffix in suffixes:
             path = os.path.join(sbin, name + suffix)
             if os.path.isfile(path):
                 return path

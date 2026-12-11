@@ -120,6 +120,48 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(report.passed)
 
 
+class SbindirTests(unittest.TestCase):
+    @staticmethod
+    def programs(directory, names, suffix=".exe"):
+        os.makedirs(directory, exist_ok=True)
+        for name in names:
+            run.write(os.path.join(directory, name + suffix), "")
+
+    def test_the_windows_suffix_is_found_when_it_applies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound",))
+            self.assertEqual(run.Lab.binary(sbin, "unbound", suffixes=(".exe",)), os.path.join(sbin, "unbound.exe"))
+
+    def test_finds_a_directory_whose_resolver_has_the_windows_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound",))
+            self.assertEqual(run.Lab.find_sbindir(candidates=[sbin], suffixes=(".exe",)), sbin)
+
+    def test_a_directory_without_the_resolver_is_not_a_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound-control",))
+            with self.assertRaisesRegex(run.LabError, "pass --sbindir"):
+                run.Lab.find_sbindir(candidates=[sbin], suffixes=(".exe",))
+
+    def test_the_directory_of_the_resolver_on_path_comes_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            on_path, other = os.path.join(tmp, "on-path"), os.path.join(tmp, "other")
+            self.programs(on_path, ("unbound",))
+            self.programs(on_path, ("unbound",), "")
+            self.programs(other, ("unbound",))
+            os.chmod(os.path.join(on_path, "unbound"), 0o755)
+            saved = os.environ["PATH"]
+            os.environ["PATH"] = on_path
+            try:
+                found = run.Lab.find_sbindir(candidates=[other], suffixes=(".exe",))
+            finally:
+                os.environ["PATH"] = saved
+            self.assertEqual(found, on_path)
+
+
 class LabSetupTests(unittest.TestCase):
     @staticmethod
     def lab(tmp):
