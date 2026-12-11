@@ -55,8 +55,10 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
   It never binds a wildcard address and never changes host DNS settings.
 - Enrolled peers send their DNS to 192.168.137.1 through the tunnel. One
   opt-in profile starts the pilot.
-- Inbound DNS is restricted to enrolled VPN peers. HTTPS on TCP 9444 is
-  restricted to authorized admin peers. Both must reject outside the VPN.
+- Inbound DNS is restricted to the VPN range, 192.168.137.0/24. Until
+  per-peer policies exist, Gatekeeper cannot tell an enrolled peer from
+  another peer in that range. HTTPS on TCP 9444 is restricted to
+  authorized admin peers. Both must reject outside the VPN.
 - Upstream forwarding never targets Gatekeeper itself, which would loop.
 - If the VPN interface is absent, the listener waits or fails closed.
 - A blocked name answers NXDOMAIN. An upstream failure answers SERVFAIL.
@@ -69,7 +71,7 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
 | Enrolled peer, allowed name | Upstream answer |
 | Enrolled peer, blocked name | NXDOMAIN |
 | Enrolled peer, upstream failure | SERVFAIL |
-| Other VPN peer | Refused until per-peer policies exist |
+| Other peer inside 192.168.137.0/24 | Answered like an enrolled peer until per-peer policies exist, plan GK-4 |
 | Outside the VPN | No answer |
 
 ## Unverified items
@@ -81,6 +83,11 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
 | Device behind 192.168.137.2 and the routes Bridger installs | Inspect the opt-in Mac and iPhone |
 | Client IPv6 path that could bypass the tunnel | Observe DNS traffic on both clients |
 | Ports 53 and 9444 still free on 192.168.137.1 | Repeat the exclusive bind before installation |
+
+The three host rows have a collector: `python tests/integration/dns/host_baseline.py`
+prints them in one run of read-only PowerShell queries, and nothing on the host changes.
+It reads no command line, no WireGuard profile and no key. Its output stays outside Git;
+this record takes synthetic values only.
 
 Bridger cannot answer the two client rows yet. On 2026-12-11 its `develop`
 branch (c999e00) held no client code, and the open native foundation PR
@@ -94,7 +101,13 @@ elsewhere. Blocked names answered NXDOMAIN over UDP and TCP while an upstream
 outage answered SERVFAIL. See [the lab
 transcript](../../tests/integration/dns/transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md).
 That run was not on Windows and not behind a tunnel, so it closes none of the
-rows above.
+rows above. The same lab passed its 23 checks on loopback in CI on Windows
+Server 2025 with Unbound 1.26.3, the pilot resolver version, started as a
+console process: it reported `could not open ports` and exited, and nothing
+answered. See [the Windows
+transcript](../../tests/integration/dns/transcripts/2026-12-11-windows-server-2025-unbound-1.26.3-loopback.md).
+That was not the pilot host, not a service and behind no tunnel, so it closes
+none of the rows above either.
 
 Known limits: DNS queries show lookups, not page visits. Browser encrypted DNS
 and cached answers can bypass domain decisions. Full URL filtering, HTTPS

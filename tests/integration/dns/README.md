@@ -8,22 +8,32 @@ Probes for the DNS design in [ADR 0001](../../../docs/adr/0001-dns-topology.md) 
 | --- | --- |
 | `run.py` | Starts the lab, runs the probes, renders a transcript. Modes: `local`, `serve`, `probe`. |
 | `dnswire.py` | DNS wire codec for the probes over UDP and TCP. Standard library only. |
+| `winhost.py` | Read-only PowerShell queries for a Windows host. Used for the socket listing and by the baseline collector. |
+| `host_baseline.py` | Records the host rows ADR 0001 marks unverified. Reads only. |
+| `run_tests.py` | Runs the tests and fails when one was skipped without naming a platform. |
 | `unbound.conf.in` | Resolver under test, written from ADR 0002. Rendered with the lab addresses. |
 | `upstream.conf.in`, `test.zone` | Controlled upstream: a second Unbound, authoritative for `test.`, logging every query it receives. |
 | `policy/exceptions.rpz`, `policy/blocks.rpz` | Baseline policy. Exceptions are read before blocks. |
 | `transcripts/TEMPLATE.md` | Transcript template. Its last section lists what a loopback run cannot show. |
 | `transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md` | Local run: macOS, loopback, Unbound 1.22.0. |
+| `transcripts/2026-12-11-windows-server-2025-unbound-1.26.3-loopback.md` | CI run: Windows Server 2025, loopback, Unbound 1.26.3 from the official installer, as a console process. |
 
 ## Run
 
-Needs Python 3 and Unbound with `unbound-control`, `unbound-checkconf` and `unbound-control-setup`, plus `openssl` on `PATH` for the control certificates. Nothing is installed and host DNS settings are untouched. Everything binds loopback, on ports 5301 to 5303 and 8953 to 8955, inside one temporary directory that is removed when the run passes.
+Needs Python 3 and Unbound with `unbound-control` and `unbound-checkconf`, plus `openssl` on `PATH` for the control certificates. Neither `unbound-control-setup` script is used: the lab runs the same openssl commands itself. `unbound-control-setup.cmd` ends each step in `command || echo message && exit 1`, which cmd runs as `(command || echo) && exit 1`.
+
+The programs are looked up on `PATH`, then in four Unix directories and in `%ProgramFiles%\Unbound`, where `unbound.exe` is accepted. Pass `--sbindir` for anything else.
+
+Nothing is installed and host DNS settings are untouched. The resolver binds one address, and a wildcard address is refused. The default run binds loopback only, on ports 5301 to 5303 and 8953 to 8955, inside one temporary directory that is removed when the run passes.
 
 ```sh
 python3 tests/integration/dns/run.py local --transcript tests/integration/dns/transcripts/<date>-<host>-unbound-<version>.md
-python3 -m unittest discover -s tests/integration/dns -p "test_*.py"
+python3 tests/integration/dns/run_tests.py
 ```
 
-Pass `--sbindir` when Unbound is not on `PATH`, `--keep` to keep the temporary directory, `--workdir DIR` to choose it. The exit code is 0 only when every check passed and the lab ran to the end.
+Pass `--keep` to keep the temporary directory, `--workdir DIR` to choose it, `--scope TEXT` to say in the transcript where the lab ran. The exit code is 0 only when every check passed and the lab ran to the end.
+
+[CI](../../../.github/workflows/dns-lab.yml) runs the tests on GitHub's Ubuntu and Windows runners whenever the lab changes, with Unbound from the Ubuntu package and from the official installer. On Ubuntu the packaged `unbound` is confined by AppArmor and cannot read a lab directory under `/tmp`, so CI runs a copy of its programs from another directory.
 
 For a lab with a second host, not yet exercised on the pilot host:
 
@@ -36,33 +46,44 @@ python3 run.py probe --target 192.168.137.1:53
 python3 run.py probe --target 192.168.137.1:53 --expect-silence
 ```
 
-## What the local run shows
+## Host baseline
+
+```sh
+python tests/integration/dns/host_baseline.py > baseline.md
+```
+
+Before the lab session, this records what ADR 0001 marks unverified about the Windows host: the operating system, the WireGuard service and processes, the tunnel adapter and its addresses, forwarding, NAT, who listens on TCP 53, 8443, 9443 and 9444 and on UDP 53, and the host's own resolvers. Each query is one PowerShell pipeline of `Get-*` cmdlets. It reads no command line, no WireGuard profile and no key, and it binds no port: the exclusive bind is repeated before installation. The exit code is 1 when a query did not run. The report holds internal addresses, so it stays outside Git.
+
+## What the lab shows
 
 All on loopback, on one host. `serve` and `probe` were exercised in two processes on loopback as well.
 
 | Area | Checks |
 | --- | --- |
-| Listener | A probe fails before the resolver starts. The resolver answers only on its configured address, and one configured with an unassigned address exits instead of binding elsewhere. |
+| Listener | A probe fails before the resolver starts. The resolver answers only on its configured address: nothing answers on the other loopback addresses, and its socket listing holds no wildcard listener on the resolver port. One configured with an unassigned address exits instead of binding elsewhere. |
 | Forwarding | An allowed name resolves over UDP and TCP for A and AAAA, with the upstream's addresses. |
 | Blocks | A blocked name and its children answer NXDOMAIN over UDP and TCP, and never reach the upstream. The name exists upstream, so only the policy can answer NXDOMAIN. |
 | Exceptions | An exception and its children inside a blocked name are forwarded. |
 | Cache | A repeated query does not reach the upstream. A reload makes the next query reach it again. |
-| Policy update | A validated update blocks a name that was allowed and cached a moment before. Rollback restores the previous policy. |
-| Validation | `unbound-checkconf` rejects a malformed and a missing policy file. Nothing changes while it does. |
+| Policy update | A validated update blocks a name that was allowed and cached a moment before. The previous policy is activated again. |
+| Validation | `unbound-checkconf` rejects a malformed and a missing policy file: by its exit status, or by what it reports when it exits 0. Nothing changes while it does. |
 | Outage | A forwarded name answers SERVFAIL, blocked names still answer NXDOMAIN, and recovery needs no restart. |
-| Logs | The default resolver log holds none of the probe names. |
+| Logs | The default resolver log was written and holds none of the probe names. |
 
-The transcript also records observations without a verdict: SERVFAIL and recovery timing, the shape of a blocked NXDOMAIN, and what a reload does with a malformed file that skipped validation.
+"Rollback" here is a second validated activation. Recovery from a failed activation, which restores the previous files and starts the service again, is Gatekeeper's own work and is not shown by the lab.
 
-## What the local run changes in the design
+The transcript also records observations without a verdict: SERVFAIL and recovery timing, the shape of a blocked NXDOMAIN, what a reload does with a malformed file that skipped validation, and what a blocked name answers afterwards.
 
-Observed on Unbound 1.22.0. None of it is confirmed on 1.26.3 or on Windows.
+## What the runs changed in the design
 
-1. **A rule needs two RPZ records.** A bare trigger matches one name only. `example.test` was blocked while `www.example.test` was forwarded until a `*.example.test` record joined the zone. The wildcard covers children at any depth, and the trigger has to sit inside the RPZ zone: `example.test.blocks.rpz.gatekeeper.test. CNAME .`
-2. **A reload with an unreadable policy file stops the resolver.** `unbound-control reload` still answered `ok`, then the daemon failed with `auth_zones could not be setup`. `unbound-checkconf` rejected the same file first. Gatekeeper therefore validates a candidate before renaming it and confirms that the daemon answers after a reload.
+1. **`unbound-checkconf` is not a validator on every version.** On macOS with Unbound 1.22.0 and on Ubuntu with 1.24.2 it exits 1 on a malformed and on a missing policy file. On Windows Server 2025 with 1.26.3 it exits 0 on both and reports them on standard error, once as an error and once as a warning. Gatekeeper has to treat any error or warning from `unbound-checkconf` as a rejection, not only a non-zero exit.
+2. **A reload with a malformed policy file fails two ways.** On 1.22.0 the resolver stopped while `unbound-control reload` answered `ok`. On 1.26.3 for Windows the resolver kept running and forwarded a blocked name. Gatekeeper cannot count on the resolver failing closed. It validates a candidate before renaming it, confirms that the daemon answers after a reload, and has to confirm that the policy is in force.
 3. **Zone order beats specificity.** A wildcard exception in the first zone let a more specific block in the second zone through. Gatekeeper has to reject an exception that covers a blocked name.
-4. **Names under `test.` need `local-zone: "test." transparent`.** Unbound serves them from a built-in static zone otherwise, which answers NXDOMAIN without asking the upstream and makes a forwarding check pass for the wrong reason.
-5. **RPZ needs the `respip` module.** `module-config: "respip iterator"` in the lab, without the validator because the controlled upstream is unsigned.
-6. **A blocked NXDOMAIN carries no SOA**, while an upstream NXDOMAIN does. A client has nothing to cache the block by.
+4. **A rule needs two RPZ records.** A bare trigger matches one name only. `example.test` was blocked while `www.example.test` was forwarded until a `*.example.test` record joined the zone. The wildcard covers children at any depth, and the trigger has to sit inside the RPZ zone: `example.test.blocks.rpz.gatekeeper.test. CNAME .`
+5. **Names under `test.` need `local-zone: "test." transparent`.** Unbound serves them from a built-in static zone otherwise, which answers NXDOMAIN without asking the upstream and lets a block check pass for the wrong reason.
+6. **RPZ needs the `respip` module.** `module-config: "respip iterator"` in the lab, without the validator because the controlled upstream is unsigned.
+7. **A blocked NXDOMAIN carries no SOA**, while an upstream NXDOMAIN does. A client has nothing to cache the block by.
 
-The lab configuration differs from the pilot configuration in four settings, each commented in `unbound.conf.in`: no user switch and no chroot, no validator, `test.` transparent, and `do-not-query-localhost: no` for the upstream on loopback.
+The transcripts record items 1, 2, 3 and 7. Items 4, 5 and 6 were seen on 1.22.0 while the lab was built, in runs that left no transcript.
+
+Whether item 1 comes from the version or from the platform is not separated: 1.26.3 ran on Windows only, 1.24.2 on Ubuntu only. The lab configuration also differs from the pilot configuration in four settings, each commented in `unbound.conf.in`: no user switch and no chroot, no validator, `test.` transparent, and `do-not-query-localhost: no` for an upstream on loopback.
