@@ -26,10 +26,12 @@ Later on 2026-12-11 the same PR made the fixture run on Windows and added what i
 
 ## GK-3 · Deliver one domain policy
 
-- [ ] Add failing tests in tests/policy for exact names, subdomains, label boundaries, case, trailing dots, invalid rules and explicit allow exceptions. Example: block example.test and its children, allow safe.example.test, preserve otherexample.test.
-- [ ] Implement src/policy and config.example.json. Normalize names, select the most specific matching rule, reject conflicting duplicates and allow unmatched names. Validate before atomic activation. Retain the last valid policy on errors.
+- [x] Add failing tests in tests/policy for exact names, subdomains, label boundaries, case, trailing dots, invalid rules and explicit allow exceptions. Example: block example.test and its children, allow safe.example.test, preserve otherexample.test.
+- [x] Implement src/policy and config.example.json. Normalize names, select the most specific matching rule, reject conflicting duplicates and allow unmatched names. Validate before atomic activation. Retain the last valid policy on errors.
 - [ ] Test A and AAAA queries with controlled upstream records. Return NXDOMAIN for blocked names. Verify cache invalidation on policy changes and distinguish upstream failure from a block.
-- [ ] Extend .github/workflows/ci.yml with host builds, Windows and macOS coverage where supported, Debug and Release tests, warnings as errors, clang-format, clang-tidy and the Guardian 80% line coverage gate. Run CMake presets, CTest and scripts/coverage.sh before the PR.
+- [x] Extend .github/workflows/ci.yml with host builds, Windows and macOS coverage where supported, Debug and Release tests, warnings as errors, clang-format, clang-tidy and the Guardian 80% line coverage gate. Run CMake presets, CTest and scripts/coverage.sh before the PR.
+
+Progress 2026-12-11: the policy engine, the validating store with last-valid retention, atomic file activation and the RPZ renderer are implemented and covered by 25 unit tests; [ADR 0003](../../adr/0003-test-framework.md) and [ADR 0004](../../adr/0004-json-library.md) propose the test framework and JSON library. CI runs the Windows and macOS builds. The renderer writes the record format the DNS lab verified, with a bare and a wildcard trigger inside its zone for every rule, and validation rejects an exception that covers a blocked name. Files written by the renderer passed all 25 lab checks on loopback with Unbound 1.22.0. The third item stays open: the service does not yet validate candidate files with `unbound-checkconf` before each rename and reload, as ADR 0002 requires, and does not drive the resolver.
 
 ## GK-4 · Management and pilot on Mac and iPhone
 

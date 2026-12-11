@@ -1,0 +1,12 @@
+{
+  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology and docs/adr/0002-resolver-selection.md for how the RPZ files are consumed.",
+  "policy": {
+    "sourcePath": "path/to/policy.json"
+  },
+  "rpz": {
+    "exceptionsZone": "exceptions.rpz.gatekeeper.test.",
+    "exceptionsZonePath": "path/to/exceptions.rpz",
+    "blocksZone": "blocks.rpz.gatekeeper.test.",
+    "blocksZonePath": "path/to/blocks.rpz"
+  }
+}
