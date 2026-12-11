@@ -6,7 +6,7 @@ Proposed (2026-12-11). Accept it only after the verification list passes in
 the lab. A loopback run on macOS with Unbound 1.22.0 passed items 3 to 6 of
 that list on the same day and corrected the decision in three places. It was
 not Windows and not 1.26.3, so the record stays Proposed. Later that day
-the same lab passed all 23 checks in CI on loopback on Ubuntu with Unbound
+the same lab passed all 25 checks in CI on loopback on Ubuntu with Unbound
 1.24.2 and on Windows Server 2025 with 1.26.3, the pilot resolver version,
 started as a console process and not as a service. The
 [Windows run](../../tests/integration/dns/transcripts/2026-12-11-windows-server-2025-unbound-1.26.3-loopback.md)

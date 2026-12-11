@@ -101,7 +101,7 @@ elsewhere. Blocked names answered NXDOMAIN over UDP and TCP while an upstream
 outage answered SERVFAIL. See [the lab
 transcript](../../tests/integration/dns/transcripts/2026-12-11-macos-unbound-1.22.0-loopback.md).
 That run was not on Windows and not behind a tunnel, so it closes none of the
-rows above. The same lab passed its 23 checks on loopback in CI on Windows
+rows above. The same lab passed its 25 checks on loopback in CI on Windows
 Server 2025 with Unbound 1.26.3, the pilot resolver version, started as a
 console process: it reported `could not open ports` and exited, and nothing
 answered. See [the Windows

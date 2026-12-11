@@ -770,6 +770,26 @@ def policy_scenario(lab, report):
     observed, ok = lab.batch((("later.test", "A", False, ("NOERROR", "192.0.2.40")),))
     report.check("Rollback restores the previous policy", "NOERROR 192.0.2.40", "%s (%s)" % (observed, detail), accepted and ok)
 
+    bare = "".join(line for line in baseline["blocks"].splitlines(True) if not line.startswith("*."))
+    accepted, detail = lab.activate((baseline["exceptions"], bare))
+    observed, ok = lab.batch((("example.test", "A", False, "NXDOMAIN"), ("www.example.test", "A", False, ("NOERROR", "192.0.2.11"))))
+    report.check(
+        "A rule without its wildcard record leaves the children unblocked",
+        "the name NXDOMAIN, the child forwarded",
+        "%s; activation %s" % (observed, "accepted" if accepted else "rejected"),
+        accepted and ok,
+    )
+
+    outside = baseline["blocks"] + BLOCK_RECORD % "outside.test." + BLOCK_RECORD % "*.outside.test."
+    accepted, detail = lab.activate((baseline["exceptions"], outside))
+    observed, ok = lab.batch((("example.test", "A", False, "NXDOMAIN"),))
+    report.check(
+        "A trigger outside its RPZ zone is rejected before anything changes",
+        "rejected, the policy still in force",
+        "%s; activation %s (%s)" % (observed, "accepted" if accepted else "rejected", detail),
+        not accepted and ok,
+    )
+
     texts = (baseline["exceptions"] + rule_records("exceptions", "othertest.test"), baseline["blocks"] + rule_records("blocks", "bad.othertest.test"))
     accepted, detail = lab.activate(texts)
     expected = ("NOERROR", "192.0.2.62")
