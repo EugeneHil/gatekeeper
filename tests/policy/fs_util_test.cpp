@@ -83,7 +83,9 @@ TEST_F(FsUtilTest, KeepsTargetContentWhenDirectoryRejectsWrites) {
   fs::permissions(root, exec_only, ec);
   ASSERT_FALSE(ec) << ec.message();
   write_file_atomic(target, "new", ec);
-  fs::permissions(root, fs::perms::owner_all, ec);  // Restore before teardown and checks.
+  std::error_code restore_ec;
+  fs::permissions(root, fs::perms::owner_all, restore_ec);  // Restore before teardown.
+  EXPECT_FALSE(restore_ec) << restore_ec.message();
   EXPECT_TRUE(ec) << "expected a failure when the directory rejects writes";
   EXPECT_EQ(read_file(target), "keep-me");
 }
