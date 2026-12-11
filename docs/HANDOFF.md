@@ -14,7 +14,7 @@ From a clean checkout after PR #1 merges, with Git, Python and pre-commit instal
 git fetch origin
 git switch -c feature/GK-2-dns-lab origin/develop
 python -m pre_commit install --install-hooks
-python -m pre_commit install --hook-type pre-push
+python -m pre_commit install --hook-type pre-push --install-hooks
 python -m pre_commit run --all-files
 ```
 
