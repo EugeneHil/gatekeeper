@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <string>
 
 namespace gatekeeper {
 namespace {
