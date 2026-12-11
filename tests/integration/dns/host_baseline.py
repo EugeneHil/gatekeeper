@@ -34,7 +34,7 @@ QUERIES = (
     (
         "Tunnel adapters",
         "Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'wireguard|wintun|tap|tun' -or $_.Name -match '^wg' }"
-        " | Select-Object Name, InterfaceDescription, @{n='Status';e={$_.Status.ToString()}}, ifIndex",
+        " | Select-Object Name, InterfaceDescription, Status, ifIndex",
     ),
     (
         "Addresses in " + TUNNEL_NETWORK,
@@ -43,8 +43,7 @@ QUERIES = (
     ),
     (
         "Interfaces that forward",
-        "Get-NetIPInterface | Where-Object { $_.Forwarding -eq 'Enabled' } | Select-Object InterfaceAlias,"
-        " @{n='AddressFamily';e={$_.AddressFamily.ToString()}}, @{n='Forwarding';e={$_.Forwarding.ToString()}}",
+        "Get-NetIPInterface | Where-Object { $_.Forwarding -eq 'Enabled' } | Select-Object InterfaceAlias, AddressFamily, Forwarding",
     ),
     ("NAT", "Get-NetNat | Select-Object Name, InternalIPInterfaceAddressPrefix, Active"),
     (
@@ -67,6 +66,9 @@ QUERIES = (
         " | Select-Object InterfaceAlias, ServerAddresses",
     ),
 )
+
+# Windows PowerShell 5.1 prints these two columns as numbers, PowerShell 7 as names.
+NAMES = {"AddressFamily": {2: "IPv4", 23: "IPv6"}, "Forwarding": {0: "Disabled", 1: "Enabled"}}
 
 READING = """## Reading the listeners
 
@@ -106,6 +108,11 @@ def table(columns, rows):
     return "\n".join(lines)
 
 
+def named(row):
+    """The row with the values of NAMES columns replaced by their names."""
+    return {column: NAMES[column].get(value, value) if column in NAMES else value for column, value in row.items()}
+
+
 def report(results):
     names = owner_names(results)
     lines = [
@@ -126,6 +133,7 @@ def report(results):
             continue
         if "OwningProcess" in rows[0]:
             rows = [dict(row, Owner=names.get(row["OwningProcess"], "no owner listed for process %d" % row["OwningProcess"])) for row in rows]
+        rows = [named(row) for row in rows]
         lines += [table(list(rows[0]), rows), ""]
     if missing:
         lines += ["## Not recorded", "", table(("Query", "Why"), missing), ""]

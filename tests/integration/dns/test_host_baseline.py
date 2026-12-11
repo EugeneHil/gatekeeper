@@ -90,6 +90,12 @@ class ReportTests(unittest.TestCase):
             report,
         )
 
+    def test_numeric_enumeration_values_are_shown_as_names(self):
+        # Windows PowerShell 5.1 prints AddressFamily and Forwarding as numbers.
+        numeric = Answer("Get-NetIPInterface", out='[{"InterfaceAlias":"wg-server","AddressFamily":2,"Forwarding":1}]')
+        report, _ = run_collector([numeric] + ANSWERS)
+        self.assertIn("| wg-server | IPv4 | Enabled |\n", report)
+
     def test_a_query_without_a_result_says_so(self):
         report, _ = run_collector(ANSWERS)
         self.assertIn("## UDP listeners on port 53\n\nNothing was listed.\n", report)

@@ -89,7 +89,7 @@ FIRST_CHECK = "Private resolution probe fails before the resolver starts"
 LAST_CHECK = "Default resolver log holds no query names"
 LOCAL_SCOPE = "Loopback on one host. This is not Windows, not a WireGuard tunnel and not the pilot resolver version unless the environment says so."
 AWAITING_LIVE_LAB = (
-    "Unbound 1.26.3 as a Windows service: verified installer signature, start after boot and after wg-server appears.",
+    "Unbound 1.26.3 as a Windows service: installer integrity against the published checksum or PGP signature, start after boot and after wg-server appears.",
     "The listener on 192.168.137.1 only, failing closed while wg-server is absent.",
     "UDP and TCP 53 from the enrolled peer at 192.168.137.2, and no answer from outside the VPN.",
     "Refusal of a VPN peer that has no policy, seen from that peer.",
@@ -199,7 +199,7 @@ def describe(result):
 
 def tidy(text, workdir):
     """Drop Unbound's timestamps, process tags and the work directory from a message."""
-    text = re.sub(r"\[\d+\] \S+\[\d+:\d+\] ", "", text)
+    text = re.sub(r"\[\d+\] .*?\[\d+:\d+\] ", "", text)
     for separator in ("/", "\\"):
         text = text.replace(workdir + separator, "")
     return " ".join(text.split())
@@ -562,7 +562,7 @@ class Lab(Target):
         write(candidate, render(template("unbound.conf.in"), self.resolver_values(zones=zones, tag="-candidate")))
         done = subprocess.run([self.checkconf, candidate], capture_output=True, universal_newlines=True, timeout=60)
         detail = tidy(done.stdout + done.stderr, self.workdir)
-        return done.returncode == 0, detail or "exit %d" % done.returncode
+        return checkconf_accepts(done.returncode, detail), "unbound-checkconf exit %d%s" % (done.returncode, ": %s" % detail if detail else "")
 
     def activate(self, texts):
         """The activation sequence Gatekeeper has to follow.
@@ -654,11 +654,23 @@ def fail_closed(lab):
 
 
 def fails_closed(outcome, answers):
-    """Whether unbound exited over the absent address and nothing answers on the port it was given.
+    """Whether unbound exited because it could not open the listener, and nothing answers on the port.
 
-    Another exit, over a refused control port for example, proves nothing about the listen address.
+    On macOS Unbound 1.22.0 names the absent address in that exit. On Windows, 1.26.3 reports
+    only `could not open ports`. Another exit, over an unreadable config for example, proves
+    nothing about the listen address.
     """
-    return ABSENT_ADDRESS in outcome and all(silent(result) for result in answers)
+    about_the_listener = ABSENT_ADDRESS in outcome or "could not open ports" in outcome
+    return about_the_listener and all(silent(result) for result in answers)
+
+
+def checkconf_accepts(returncode, output):
+    """Whether unbound-checkconf accepted a config: exit 0, and no error or warning in what it printed.
+
+    Unbound 1.26.3 on Windows exits 0 on a malformed and on a missing policy file and reports
+    it on standard error, where 1.22.0 and 1.24.2 exit 1.
+    """
+    return returncode == 0 and not re.search(r"\b(error|warning): ", output)
 
 
 def wildcard(listing, port):
@@ -832,6 +844,7 @@ def unvalidated_reload(lab, report, blocks):
         "; ".join(reasons[-2:]) or "no error logged",
     )
     report.observe("Reload of a malformed file that skipped validation", tidy(summary, lab.workdir))
+    report.observe("A blocked name after that reload", describe(lab.ask("example.test")))
 
 
 def perform_local(options):
@@ -905,7 +918,7 @@ def local_command(options):
     report = perform_local(options)
     print_report(report)
     if options.transcript:
-        write(options.transcript, render_transcript(template(os.path.join("transcripts", "TEMPLATE.md")), report, LOCAL_SCOPE))
+        write(options.transcript, render_transcript(template(os.path.join("transcripts", "TEMPLATE.md")), report, options.scope))
         print("transcript: %s" % options.transcript)
     return 0 if report.passed else 1
 
@@ -949,6 +962,7 @@ def parse_args(argv):
         command.add_argument("--keep", action="store_true", help="keep the temporary directory after the run")
         command.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
         command.add_argument("--transcript", help="local only: write the transcript here")
+        command.add_argument("--scope", default=LOCAL_SCOPE, help="local only: first line of the transcript, naming where the lab ran")
     probe = commands.add_parser("probe")
     probe.add_argument("--target", required=True, help="HOST:PORT of a served resolver")
     probe.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")

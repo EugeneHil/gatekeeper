@@ -14,7 +14,7 @@ Loopback on one host. This is not Windows, not a WireGuard tunnel and not the pi
 | Control channel | 127.0.0.1 port 8953 |
 | Host | macOS-27.0-arm64-arm-64bit-Mach-O, arm64 |
 | Python | 3.15.0 |
-| Run at | 2026-12-11 22:27 +03 |
+| Run at | 2026-12-11 22:38 +03 |
 
 ## Checks
 
@@ -24,7 +24,7 @@ Each check states what the design relies on and what this build did.
 | --- | --- | --- | --- | --- |
 | L1 | Private resolution probe fails before the resolver starts | no answer | no answer: Connection refused | PASS |
 | L2 | Listener fails closed when its address is absent | unbound exits, no answer on port 5303 | absent.conf exited with code 1: error: can't bind socket: Can't assign requested address for 192.0.2.1 port 5303 fatal error: could not open ports; 127.0.0.1 UDP: no answer: Connection refused; 127.0.0.1 TCP: no answer: Connection refused; ::1 UDP: no answer: Connection refused; ::1 TCP: no answer: Connection refused | PASS |
-| L3 | Resolver listens on its configured address only | no answer on ::1, no wildcard socket | ::1 UDP: no answer: Connection refused; ::1 TCP: no answer: Connection refused; resolver sockets: UDP 127.0.0.1:5302, TCP 127.0.0.1:8953, TCP 127.0.0.1:5302 | PASS |
+| L3 | Resolver listens on its configured address only | no answer on ::1, no wildcard socket | ::1 UDP: no answer: Connection refused; ::1 TCP: no answer: Connection refused; resolver sockets: TCP 127.0.0.1:8953, TCP 127.0.0.1:5302, UDP 127.0.0.1:5302 | PASS |
 | L4 | Allowed name is forwarded over UDP and TCP | NOERROR with the upstream address | otherexample.test A UDP: NOERROR A=198.51.100.30; otherexample.test A TCP: NOERROR A=198.51.100.30; otherexample.test AAAA UDP: NOERROR AAAA=2001:db8:1::30; otherexample.test AAAA TCP: NOERROR AAAA=2001:db8:1::30 | PASS |
 | L5 | Blocked name answers NXDOMAIN over UDP and TCP | NXDOMAIN | example.test A UDP: NXDOMAIN, no answer records; example.test A TCP: NXDOMAIN, no answer records; example.test AAAA UDP: NXDOMAIN, no answer records; example.test AAAA TCP: NXDOMAIN, no answer records; EXAMPLE.test A UDP: NXDOMAIN, no answer records; EXAMPLE.test A TCP: NXDOMAIN, no answer records | PASS |
 | L6 | Children of a blocked name answer NXDOMAIN over UDP and TCP | NXDOMAIN | www.example.test A UDP: NXDOMAIN, no answer records; www.example.test A TCP: NXDOMAIN, no answer records; deep.www.example.test A UDP: NXDOMAIN, no answer records; deep.www.example.test A TCP: NXDOMAIN, no answer records | PASS |
@@ -38,8 +38,8 @@ Each check states what the design relies on and what this build did.
 | L14 | Reload flushes the cache | the next query for an allowed name reaches the upstream again | upstream queries for otherexample.test A: 2 before the update, 3 after | PASS |
 | L15 | Rollback restores the previous policy | NOERROR 192.0.2.40 | later.test A UDP: NOERROR A=192.0.2.40 (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) | PASS |
 | L16 | The exceptions zone wins over a more specific block | forwarded | bad.othertest.test A UDP: NOERROR A=192.0.2.62; bad.othertest.test A TCP: NOERROR A=192.0.2.62 (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) | PASS |
-| L17 | Validation rejects a malformed policy file | rejected | error: parse error policy/blocks.rpz.tmp 12:10: Syntax error, could not parse the RR's type error: error parsing zonefile policy/blocks.rpz.tmp for blocks.rpz.gatekeeper.test. fatal error: Could not setup authority zones | PASS |
-| L18 | Validation rejects a missing policy file | rejected | error: cannot open zonefile policy/blocks.rpz.missing for blocks.rpz.gatekeeper.test.: No such file or directory fatal error: Could not setup authority zones | PASS |
+| L17 | Validation rejects a malformed policy file | rejected | unbound-checkconf exit 1: error: parse error policy/blocks.rpz.tmp 12:10: Syntax error, could not parse the RR's type error: error parsing zonefile policy/blocks.rpz.tmp for blocks.rpz.gatekeeper.test. fatal error: Could not setup authority zones | PASS |
+| L18 | Validation rejects a missing policy file | rejected | unbound-checkconf exit 1: error: cannot open zonefile policy/blocks.rpz.missing for blocks.rpz.gatekeeper.test.: No such file or directory fatal error: Could not setup authority zones | PASS |
 | L19 | Nothing changes while validation fails | rejected, previous policy still active | later.test A UDP: NOERROR A=192.0.2.40; example.test A UDP: NXDOMAIN, no answer records; bad.othertest.test A UDP: NOERROR A=192.0.2.62; activation rejected | PASS |
 | L20 | An upstream outage answers SERVFAIL | SERVFAIL | SERVFAIL, no answer records | PASS |
 | L21 | Blocked names still answer NXDOMAIN during the outage | NXDOMAIN | example.test A UDP: NXDOMAIN, no answer records; www.example.test A UDP: NXDOMAIN, no answer records | PASS |
@@ -58,10 +58,11 @@ Facts about this Unbound build that the design has to account for. They carry no
 | O4 | Time until forwarded names resolve again after the upstream returns | 6.0 s |
 | O5 | Log lines with the address 127.0.0.1 | 0 of 40. On loopback the client address equals the listener address. |
 | O6 | Reload of a malformed file that skipped validation | unbound-control reload exit 0 (ok); daemon answers afterwards: no; error: error parsing zonefile policy/blocks.rpz for blocks.rpz.gatekeeper.test.; fatal error: auth_zones could not be setup |
+| O7 | A blocked name after that reload | no answer: Connection refused |
 
 ## Not shown by this run
 
-- Unbound 1.26.3 as a Windows service: verified installer signature, start after boot and after wg-server appears.
+- Unbound 1.26.3 as a Windows service: installer integrity against the published checksum or PGP signature, start after boot and after wg-server appears.
 - The listener on 192.168.137.1 only, failing closed while wg-server is absent.
 - UDP and TCP 53 from the enrolled peer at 192.168.137.2, and no answer from outside the VPN.
 - Refusal of a VPN peer that has no policy, seen from that peer.

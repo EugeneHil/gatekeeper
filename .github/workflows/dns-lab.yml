@@ -41,6 +41,12 @@ jobs:
           $signature = Get-AuthenticodeSignature $setup
           Write-Host "installer signature: $($signature.Status) ($($signature.StatusMessage))"
           Write-Host "signer: $($signature.SignerCertificate.Subject)"
+          # The installer carries no Authenticode signature, so its integrity rests on what NLnetLabs publishes beside it.
+          $published = (Invoke-WebRequest -UseBasicParsing -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe.sha256").Content.Trim().Split(" ")[0].ToLower()
+          $actual = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sha256 published: $published"
+          Write-Host "sha256 installer: $actual"
+          if ($published -ne $actual) { exit 1 }
           Start-Process -FilePath $setup -ArgumentList "/S" -Wait
           Get-ChildItem "C:\Program Files\Unbound" -Name
           & "C:\Program Files\Unbound\unbound.exe" -V
@@ -50,3 +56,15 @@ jobs:
           python --version
           openssl version
           python tests/integration/dns/run_tests.py
+      - name: Run the lab once more and print its transcript
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) scope="GitHub Actions runner windows-latest, Windows Server 2025. Unbound 1.26.3 from the official installer, as a console process and not as a service. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+            Linux) scope="GitHub Actions runner ubuntu-latest. Unbound from the Ubuntu package, a copy outside its AppArmor profile. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+          esac
+          transcript="$RUNNER_TEMP/transcript.md"
+          python tests/integration/dns/run.py local --scope "$scope" --transcript "$transcript"
+          echo "TRANSCRIPT BEGIN"
+          cat "$transcript"
+          echo "TRANSCRIPT END"

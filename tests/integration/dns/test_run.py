@@ -47,6 +47,28 @@ class TidyTests(unittest.TestCase):
         text = "[1797014077] unbound-checkconf[26506:0] error: parse error /tmp/lab/policy/blocks.rpz.tmp 12:10: Syntax error"
         self.assertEqual(run.tidy(text, "/tmp/lab"), "error: parse error policy/blocks.rpz.tmp 12:10: Syntax error")
 
+    def test_drops_a_process_tag_whose_program_path_contains_a_space(self):
+        # Unbound on Windows names its program by its full path.
+        text = "[1797017581] C:\\Program Files\\Unbound\\unbound.exe[8232:0] fatal error: could not open ports"
+        self.assertEqual(run.tidy(text, "C:\\lab"), "fatal error: could not open ports")
+
+
+class CheckconfVerdictTests(unittest.TestCase):
+    def test_exit_0_without_an_error_or_a_warning_is_accepted(self):
+        self.assertTrue(run.checkconf_accepts(0, "unbound-checkconf: no errors in candidate.conf"))
+
+    def test_an_error_reported_with_exit_0_is_a_rejection(self):
+        # Unbound 1.26.3 on Windows: exit 0, the policy file error on standard error.
+        output = "unbound-checkconf: no errors in candidate.conf error: parse error policy\\blocks.rpz.tmp 12:10: Syntax error"
+        self.assertFalse(run.checkconf_accepts(0, output))
+
+    def test_a_warning_reported_with_exit_0_is_a_rejection(self):
+        output = "unbound-checkconf: no errors in candidate.conf warning: no zonefile policy\\blocks.rpz.missing for blocks.rpz.gatekeeper.test."
+        self.assertFalse(run.checkconf_accepts(0, output))
+
+    def test_a_nonzero_exit_is_a_rejection_whatever_it_said(self):
+        self.assertFalse(run.checkconf_accepts(1, "unbound-checkconf: no errors"))
+
 
 class RenderTests(unittest.TestCase):
     def test_fills_placeholders_from_the_values(self):
@@ -214,6 +236,15 @@ class FailClosedVerdictTests(unittest.TestCase):
         absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
         self.assertTrue(run.fails_closed(absent, self.SILENT))
 
+    def test_the_exit_without_the_address_that_windows_reports_fails_closed(self):
+        # Unbound 1.26.3 on Windows names neither the address nor the socket.
+        windows = "absent.conf exited with code 1: [1797017581] unbound.exe[8232:0] fatal error: could not open ports"
+        self.assertTrue(run.fails_closed(windows, self.SILENT))
+
+    def test_an_exit_over_something_else_than_the_ports_does_not_count(self):
+        unreadable = "absent.conf exited with code 1: error: Could not open absent.conf: Permission denied"
+        self.assertFalse(run.fails_closed(unreadable, self.SILENT))
+
     def test_an_answer_on_the_port_fails_closed_even_when_unbound_exited(self):
         absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
         answered = dnswire.Response(header(0x8180, answers=1) + QUESTION + record(1, 60, ADDRESS))
@@ -360,6 +391,7 @@ class LabSetupTests(unittest.TestCase):
             with self.assertRaisesRegex(run.LabError, "openssl genrsa failed"):
                 lab.create_control_certificates()
 
+    @unittest.skipIf(os.name == "nt", "platform: Windows has no POSIX permission bits")
     @unittest.skipUnless(UNBOUND_INSTALLED and OPENSSL_INSTALLED, "unbound or openssl is not installed")
     def test_the_control_keys_are_not_readable_by_others(self):
         with tempfile.TemporaryDirectory() as tmp:

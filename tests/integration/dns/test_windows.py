@@ -26,10 +26,11 @@ class RealQueryTests(unittest.TestCase):
         with self.assertRaises(winhost.QueryError):
             winhost.query("Get-Item C:\\definitely-missing-for-the-lab | Select-Object Name")
 
-    def test_enumerations_come_back_as_names(self):
+    def test_an_enumerated_column_comes_back_as_its_number(self):
+        # What Windows PowerShell 5.1 prints. host_baseline.py turns the numbers into names.
         rows = winhost.query("Get-NetIPInterface -AddressFamily IPv4 | Select-Object -First 1 InterfaceAlias, AddressFamily, Forwarding")
-        self.assertEqual(rows[0]["AddressFamily"], "IPv4")
-        self.assertIn(rows[0]["Forwarding"], ("Enabled", "Disabled"))
+        self.assertEqual(rows[0]["AddressFamily"], 2)
+        self.assertIn(rows[0]["Forwarding"], (0, 1))
 
 
 @unittest.skipUnless(os.name == "nt", REASON)
