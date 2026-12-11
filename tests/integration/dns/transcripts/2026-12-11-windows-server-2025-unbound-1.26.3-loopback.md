@@ -2,7 +2,7 @@
 
 GitHub Actions runner windows-latest, Windows Server 2025. Unbound 1.26.3 from the official installer, as a console process and not as a service. Loopback on one host: not a WireGuard tunnel and not the pilot host.
 
-23 of 23 checks passed. One host, loopback addresses, synthetic names and documentation addresses only.
+25 of 25 checks passed. One host, loopback addresses, synthetic names and documentation addresses only.
 
 ## Environment
 
@@ -14,7 +14,7 @@ GitHub Actions runner windows-latest, Windows Server 2025. Unbound 1.26.3 from t
 | Control channel | 127.0.0.1 port 8953 |
 | Host | Windows-2025Server-10.0.26100-SP0, AMD64 |
 | Python | 3.12.10 |
-| Run at | 2026-12-11 19:46 Coordinated Universal Time |
+| Run at | 2026-12-11 19:59 Coordinated Universal Time |
 
 ## Checks
 
@@ -37,14 +37,16 @@ Each check states what the design relies on and what this build did.
 | L13 | The update removes the answer cached before it | no new upstream query for the blocked name | upstream queries for later.test A: 1 before the update, 1 after | PASS |
 | L14 | Reload flushes the cache | the next query for an allowed name reaches the upstream again | upstream queries for otherexample.test A: 2 before the update, 3 after | PASS |
 | L15 | Rollback restores the previous policy | NOERROR 192.0.2.40 | later.test A UDP: NOERROR A=192.0.2.40 (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) | PASS |
-| L16 | The exceptions zone wins over a more specific block | forwarded | bad.othertest.test A UDP: NOERROR A=192.0.2.62; bad.othertest.test A TCP: NOERROR A=192.0.2.62 (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) | PASS |
-| L17 | Validation rejects a malformed policy file | rejected | unbound-checkconf exit 0: unbound-checkconf: no errors in candidate.conf error: parse error policy\blocks.rpz.tmp 12:10: Syntax error, could not parse the RR's type error: error parsing zonefile policy\blocks.rpz.tmp for blocks.rpz.gatekeeper.test. | PASS |
-| L18 | Validation rejects a missing policy file | rejected | unbound-checkconf exit 0: unbound-checkconf: no errors in candidate.conf warning: no zonefile policy\blocks.rpz.missing for blocks.rpz.gatekeeper.test. | PASS |
-| L19 | Nothing changes while validation fails | rejected, previous policy still active | later.test A UDP: NOERROR A=192.0.2.40; example.test A UDP: NXDOMAIN, no answer records; bad.othertest.test A UDP: NOERROR A=192.0.2.62; activation rejected | PASS |
-| L20 | An upstream outage answers SERVFAIL | SERVFAIL | SERVFAIL, no answer records | PASS |
-| L21 | Blocked names still answer NXDOMAIN during the outage | NXDOMAIN | example.test A UDP: NXDOMAIN, no answer records; www.example.test A UDP: NXDOMAIN, no answer records | PASS |
-| L22 | Recovery needs no restart | NOERROR 192.0.2.50 within 30 s | NOERROR A=192.0.2.50 | PASS |
-| L23 | Default resolver log holds no query names | none of the 10 probe names | 0 of 10 probe names in 41 log lines | PASS |
+| L16 | A rule without its wildcard record leaves the children unblocked | the name NXDOMAIN, the child forwarded | example.test A UDP: NXDOMAIN, no answer records; www.example.test A UDP: NOERROR A=192.0.2.11; activation accepted | PASS |
+| L17 | A trigger outside its RPZ zone never blocks | the name and its child answered upstream, the policy in force intact | example.test A UDP: NXDOMAIN, no answer records; outside.test A UDP: NXDOMAIN, no answer records, test. SOA in authority; sub.outside.test A UDP: NXDOMAIN, no answer records, test. SOA in authority | PASS |
+| L18 | The exceptions zone wins over a more specific block | forwarded | bad.othertest.test A UDP: NOERROR A=192.0.2.62; bad.othertest.test A TCP: NOERROR A=192.0.2.62 (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) | PASS |
+| L19 | Validation rejects a malformed policy file | rejected | unbound-checkconf exit 0: unbound-checkconf: no errors in candidate.conf error: parse error policy\blocks.rpz.tmp 12:10: Syntax error, could not parse the RR's type error: error parsing zonefile policy\blocks.rpz.tmp for blocks.rpz.gatekeeper.test. | PASS |
+| L20 | Validation rejects a missing policy file | rejected | unbound-checkconf exit 0: unbound-checkconf: no errors in candidate.conf warning: no zonefile policy\blocks.rpz.missing for blocks.rpz.gatekeeper.test. | PASS |
+| L21 | Nothing changes while validation fails | rejected, previous policy still active | later.test A UDP: NOERROR A=192.0.2.40; example.test A UDP: NXDOMAIN, no answer records; bad.othertest.test A UDP: NOERROR A=192.0.2.62; activation rejected | PASS |
+| L22 | An upstream outage answers SERVFAIL | SERVFAIL | SERVFAIL, no answer records | PASS |
+| L23 | Blocked names still answer NXDOMAIN during the outage | NXDOMAIN | example.test A UDP: NXDOMAIN, no answer records; www.example.test A UDP: NXDOMAIN, no answer records | PASS |
+| L24 | Recovery needs no restart | NOERROR 192.0.2.50 within 30 s | NOERROR A=192.0.2.50 | PASS |
+| L25 | Default resolver log holds no query names | none of the 12 probe names | 0 of 12 probe names in 65 log lines | PASS |
 
 ## Observations
 
@@ -53,12 +55,13 @@ Facts about this Unbound build that the design has to account for. They carry no
 | # | Observation | Value |
 | --- | --- | --- |
 | O1 | Authority records in a blocked NXDOMAIN and in an upstream NXDOMAIN | 0 and 1. Without an SOA a client has nothing to cache the block by. |
-| O2 | Precedence | The exceptions zone is read before the blocks zone, whatever the specificity. Gatekeeper has to reject an exception that covers a blocked name. |
-| O3 | First SERVFAIL after the upstream stops | 1.6 s |
-| O4 | Time until forwarded names resolve again after the upstream returns | 2.0 s |
-| O5 | Log lines with the address 127.0.0.1 | 0 of 41. On loopback the client address equals the listener address. |
-| O6 | Reload of a malformed file that skipped validation | unbound-control reload exit 0 (ok); daemon answers afterwards: yes; error: parse error policy\blocks.rpz 12:10: Syntax error, could not parse the RR's type; error: error parsing zonefile policy\blocks.rpz for blocks.rpz.gatekeeper.test. |
-| O7 | A blocked name after that reload | NOERROR A=192.0.2.10 |
+| O2 | A trigger outside its RPZ zone, offered for activation | accepted (unbound-checkconf exit 0, files renamed, unbound-control reload exit 0) |
+| O3 | Precedence | The exceptions zone is read before the blocks zone, whatever the specificity. Gatekeeper has to reject an exception that covers a blocked name. |
+| O4 | First SERVFAIL after the upstream stops | 1.6 s |
+| O5 | Time until forwarded names resolve again after the upstream returns | 2.0 s |
+| O6 | Log lines with the address 127.0.0.1 | 0 of 65. On loopback the client address equals the listener address. |
+| O7 | Reload of a malformed file that skipped validation | unbound-control reload exit 0 (ok); daemon answers afterwards: yes; error: parse error policy\blocks.rpz 12:10: Syntax error, could not parse the RR's type; error: error parsing zonefile policy\blocks.rpz for blocks.rpz.gatekeeper.test. |
+| O8 | A blocked name after that reload | NOERROR A=192.0.2.10 |
 
 ## Not shown by this run
 
