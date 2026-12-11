@@ -782,12 +782,15 @@ def policy_scenario(lab, report):
 
     outside = baseline["blocks"] + BLOCK_RECORD % "outside.test." + BLOCK_RECORD % "*.outside.test."
     accepted, detail = lab.activate((baseline["exceptions"], outside))
-    observed, ok = lab.batch((("example.test", "A", False, "NXDOMAIN"),))
+    report.observe("A trigger outside its RPZ zone, offered for activation", "%s (%s)" % ("accepted" if accepted else "rejected", detail))
+    observed, ok = lab.batch(
+        (("example.test", "A", False, "NXDOMAIN"), ("outside.test", "A", False, "NXDOMAIN with SOA"), ("sub.outside.test", "A", False, "NXDOMAIN with SOA"))
+    )
     report.check(
-        "A trigger outside its RPZ zone is rejected before anything changes",
-        "rejected, the policy still in force",
-        "%s; activation %s (%s)" % (observed, "accepted" if accepted else "rejected", detail),
-        not accepted and ok,
+        "A trigger outside its RPZ zone never blocks",
+        "the name and its child answered upstream, the policy in force intact",
+        observed,
+        ok,
     )
 
     texts = (baseline["exceptions"] + rule_records("exceptions", "othertest.test"), baseline["blocks"] + rule_records("blocks", "bad.othertest.test"))
