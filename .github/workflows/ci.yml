@@ -1,0 +1,24 @@
+name: ci
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+permissions:
+  contents: read
+jobs:
+  repository:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check contribution rules
+        run: |
+          git diff --check "${{ github.event.pull_request.base.sha || 'HEAD^' }}" HEAD
+          for branch in main develop; do
+            python -m json.tool "tooling/github/ruleset-$branch.json" >/dev/null
+            if PRE_COMMIT_REMOTE_BRANCH="refs/heads/$branch" python tooling/github/check_push.py; then exit 1; fi
+          done
+          PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature/GK-2-test python tooling/github/check_push.py
+          if [[ "$GITHUB_BASE_REF" == main ]]; then test "$GITHUB_HEAD_REF" = develop; fi
