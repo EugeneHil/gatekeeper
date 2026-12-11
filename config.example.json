@@ -4,8 +4,9 @@
     "sourcePath": "path/to/policy.json"
   },
   "rpz": {
-    "origin": "rpz.gatekeeper.invalid.",
+    "exceptionsZone": "exceptions.rpz.gatekeeper.test.",
     "exceptionsZonePath": "path/to/exceptions.rpz",
+    "blocksZone": "blocks.rpz.gatekeeper.test.",
     "blocksZonePath": "path/to/blocks.rpz"
   }
 }

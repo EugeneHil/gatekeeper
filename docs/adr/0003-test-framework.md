@@ -10,8 +10,9 @@ AGENTS.md mandates Guardian TDD: observe a failing test before production
 changes. GK-3 therefore needs a C++ test framework from the first policy test
 on. The approved stack is C++17, CMake and vcpkg. The development machine is
 this macOS host with CMake 4.4.4 and Ninja; CI adds Windows and macOS runners.
-Guardian server and core already test with GoogleTest, obtained through
-CMake FetchContent, pinned at v3.11.0-era tags in core and v1.17.0 in server.
+Guardian server and core already test with GoogleTest v1.17.0, obtained
+through CMake FetchContent. The vcpkg manifest of `guardian-server` lists
+OpenSSL alone.
 
 ## Decision
 
@@ -20,6 +21,11 @@ Use GoogleTest v1.17.0, obtained by CMake FetchContent exactly as
 `GTest::gtest_main`, discovered with `gtest_discover_tests`. The pin and the
 wiring stay identical to Guardian so review experience and idioms transfer
 one to one.
+
+The plan names vcpkg for the stack. Gatekeeper follows what Guardian builds
+rather than the wording: the test framework comes through FetchContent on
+every platform, and the vcpkg manifest stays for libraries the service itself
+needs. The owner confirms this reading when accepting the record.
 
 Rejected:
 
@@ -35,6 +41,6 @@ Rejected:
 - The coverage script excludes `tests/` from the measured set.
 - The framework enters the build only behind the tests option, so a plain
   library consumer never pulls it in.
-- A future vcpkg manifest for Windows host dependencies stays reserved for
+- The vcpkg manifest lists no dependencies yet. It stays reserved for
   libraries the service itself needs; the test framework rides FetchContent
   on every platform alike.

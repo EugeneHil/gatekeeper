@@ -23,9 +23,9 @@ Rejected:
 
 - A hand-rolled parser: the policy format is small, but string escaping,
   number and duplicate-key semantics are exactly where silent bugs live.
-- RapidJSON: fast, but effectively unmaintained and no Guardian parity.
-- simdjson: built for high-throughput scanning, not for small validated
-  documents; DOM-style mutation and serialization are secondary there.
+- RapidJSON and simdjson: neither appears in the C++ builds of
+  `guardian-server` or `guardian-core`, so either would add a second JSON
+  stack to pin and review.
 
 ## Consequences
 
