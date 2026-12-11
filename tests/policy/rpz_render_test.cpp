@@ -122,15 +122,17 @@ TEST_F(RpzRenderTest, WriteRpzFilesRollsBackWhenTheSecondFileFails) {
 
   // Pre-existing files: a failed second write restores the first file's content.
   const fs::path existing_exceptions = dir / "kept.rpz";
+  RpzFiles good{existing_exceptions.string(), (dir / "good-blocks.rpz").string()};
+  ASSERT_TRUE(write_rpz_files(*policy, good, options, error)) << error;
+  const std::string previous = read_file(existing_exceptions);
+  ASSERT_FALSE(previous.empty());
+
   const fs::path blocker = dir / "not-a-dir";
   {
     std::ofstream out(blocker);
     out << "x";
   }
   RpzFiles files2{existing_exceptions.string(), (blocker / "blocks.rpz").string()};
-  ASSERT_TRUE(write_rpz_files(*policy, files2, options, error)) << error;
-  const std::string previous = read_file(existing_exceptions);
-  ASSERT_FALSE(previous.empty());
 
   auto updated = make_policy(R"({"version":1,"rules":[)"
                              R"({"domain":"example.test","action":"block"},)"

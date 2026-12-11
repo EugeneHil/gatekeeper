@@ -21,10 +21,10 @@ class PolicyStore {
   bool load(std::string& error);
 
   // Null until the first successful load.
-  std::shared_ptr<const Policy> current() const;
+  [[nodiscard]] std::shared_ptr<const Policy> current() const;
 
   // The error of the most recent failed load; empty after a successful load.
-  const std::string& last_error() const;
+  [[nodiscard]] const std::string& last_error() const;
 
  private:
   std::string source_path_;

@@ -1,6 +1,8 @@
 #include "policy.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <iterator>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <utility>
@@ -9,9 +11,27 @@ namespace gatekeeper {
 namespace {
 
 constexpr int kSupportedVersion = 1;
+constexpr std::size_t kMaxNameLength = 253;
+constexpr std::size_t kMaxLabelLength = 63;
 
 std::string rule_error(const std::string& domain, const std::string& reason) {
   return "invalid rule for '" + domain + "': " + reason;
+}
+
+// A label is 1 to 63 characters of letters, digits and hyphens, and neither
+// starts nor ends with a hyphen. Non-ASCII bytes are rejected.
+bool valid_label(std::string_view label) {
+  if (label.empty() || label.size() > kMaxLabelLength) {
+    return false;
+  }
+  if (label.front() == '-' || label.back() == '-') {
+    return false;
+  }
+  return std::all_of(label.begin(), label.end(), [](char c) {
+    const bool letter = c >= 'a' && c <= 'z';
+    const bool digit = c >= '0' && c <= '9';
+    return letter || digit || c == '-';
+  });
 }
 
 }  // namespace
@@ -20,47 +40,32 @@ std::optional<std::string> normalize_domain(std::string_view name) {
   if (!name.empty() && name.back() == '.') {
     name.remove_suffix(1);
   }
-  if (name.empty() || name.size() > 253) {
+  if (name.empty() || name.size() > kMaxNameLength) {
     return std::nullopt;
   }
-  std::string result;
-  result.reserve(name.size());
-  std::size_t label_length = 0;
-  for (const char c : name) {
-    if (c == '.') {
-      if (label_length == 0 || label_length > 63) {
-        return std::nullopt;
-      }
-      label_length = 0;
-      result.push_back('.');
-      continue;
-    }
-    const unsigned char uc = static_cast<unsigned char>(c);
-    if (uc >= 0x80) {
-      return std::nullopt;  // Only ASCII host names; no IDN handling here.
-    }
-    const char lower = static_cast<char>(uc | 0x20);
-    const bool letter = lower >= 'a' && lower <= 'z';
-    const bool digit = uc >= '0' && uc <= '9';
-    if (!letter && !digit && c != '-') {
+  const bool all_ascii = std::all_of(name.begin(), name.end(),
+                                     [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+  if (!all_ascii) {
+    return std::nullopt;  // Only ASCII host names; no IDN handling here.
+  }
+  std::string lowered;
+  lowered.reserve(name.size());
+  std::transform(name.begin(), name.end(), std::back_inserter(lowered), [](char c) {
+    return static_cast<char>(static_cast<unsigned char>(c) | static_cast<unsigned char>(0x20));
+  });
+  std::size_t start = 0;
+  while (true) {
+    const std::size_t dot = lowered.find('.', start);
+    const std::size_t end = dot == std::string::npos ? lowered.size() : dot;
+    if (!valid_label(lowered.substr(start, end - start))) {
       return std::nullopt;
     }
-    ++label_length;
-    result.push_back(letter ? lower : c);
-  }
-  if (label_length == 0 || label_length > 63) {
-    return std::nullopt;
-  }
-  // Leading or trailing hyphen in a label.
-  for (std::size_t pos = 0; pos < result.size();) {
-    const std::size_t next = result.find('.', pos);
-    const std::size_t end = next == std::string::npos ? result.size() : next;
-    if (result[pos] == '-' || result[end - 1] == '-') {
-      return std::nullopt;
+    if (end == lowered.size()) {
+      break;
     }
-    pos = end + 1;
+    start = end + 1;
   }
-  return result;
+  return lowered;
 }
 
 std::shared_ptr<const Policy> Policy::from_json(const std::string& json, std::string& error) {
@@ -78,12 +83,12 @@ std::shared_ptr<const Policy> Policy::from_json(const std::string& json, std::st
   const auto version = document.find("version");
   if (version == document.end() || !version->is_number_integer() ||
       version->get<int>() != kSupportedVersion) {
-    error = "unsupported or missing \"version\"; expected " + std::to_string(kSupportedVersion);
+    error = R"(unsupported or missing "version"; expected )" + std::to_string(kSupportedVersion);
     return nullptr;
   }
   const auto rules = document.find("rules");
   if (rules == document.end() || !rules->is_array()) {
-    error = "\"rules\" must be an array";
+    error = R"("rules" must be an array)";
     return nullptr;
   }
   auto policy = std::shared_ptr<Policy>(new Policy());
@@ -91,7 +96,7 @@ std::shared_ptr<const Policy> Policy::from_json(const std::string& json, std::st
   for (const auto& entry : *rules) {
     if (!entry.is_object() || !entry.contains("domain") || !entry.contains("action") ||
         !entry["domain"].is_string() || !entry["action"].is_string()) {
-      error = "every rule needs a string \"domain\" and a string \"action\"";
+      error = R"(every rule needs a string "domain" and a string "action")";
       return nullptr;
     }
     const auto domain = normalize_domain(entry["domain"].get<std::string>());
@@ -131,10 +136,8 @@ Decision Policy::decide(std::string_view query_name) const {
     const bool child = query->size() > rule.domain.size() &&
                        query->compare(query->size() - rule.domain.size() - 1,
                                       rule.domain.size() + 1, "." + rule.domain) == 0;
-    if (exact || child) {
-      if (best == nullptr || best->domain.size() < rule.domain.size()) {
-        best = &rule;
-      }
+    if ((exact || child) && (best == nullptr || best->domain.size() < rule.domain.size())) {
+      best = &rule;
     }
   }
   if (best == nullptr) {

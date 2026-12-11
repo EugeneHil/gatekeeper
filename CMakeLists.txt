@@ -15,6 +15,7 @@ set(GATEKEEPER_SOURCES
     src/fs_util.cpp
     src/policy.cpp
     src/policy_store.cpp
+    src/rpz_render.cpp
 )
 
 add_library(gatekeeper_lib STATIC ${GATEKEEPER_SOURCES})
