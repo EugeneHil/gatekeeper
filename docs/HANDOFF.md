@@ -1,0 +1,45 @@
+# Gatekeeper engineering handoff
+
+## Start here
+
+The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. Application development starts at GK-2 after PR #1 lands. Read [AGENTS.md](../AGENTS.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
+
+Use Russian with the owner and English in Git. For authorized GitHub work use EugeneHil and commit as EugeneHil <7253357+EugeneHil@users.noreply.github.com>. Keep EugeneHil/gatekeeper private. Never run Guardian's public bootstrap script. Verify visibility and the current base before pushing.
+
+From a clean checkout after PR #1 merges, with Git, Python and pre-commit installed, run the following.
+
+```powershell
+git fetch origin
+git switch -c feature/GK-2-dns-lab origin/develop
+python -m pre_commit install --install-hooks
+python -m pre_commit install --hook-type pre-push
+python -m pre_commit run --all-files
+```
+
+Check for an existing GK-2 branch or PR before creating one. Use the repository root as the working directory. With Superpowers available, use TDD and verification before completion. Check version-matched documentation via Context7 when selecting dependencies.
+
+## Approved target and observed baseline
+
+| Item | Decision or observation |
+| --- | --- |
+| Service | Separate Windows service GatekeeperServer, own config, database, logs and rollback |
+| Stack | C++17, CMake, vcpkg, SQLite for policy and aggregate counters, Guardian-style web panel |
+| WireGuard | wg-server, 192.168.137.1/24, active IPv4 NAT for 192.168.137.0/24, IPv4 forwarding enabled, IPv6 forwarding disabled |
+| Peer | One observed server-side allowed address 192.168.137.2/32. Device identity and client routes remain unverified. |
+| DNS | Bind 192.168.137.1 on UDP and TCP 53. Both observed free. Host upstream candidates 8.8.8.8, 8.8.4.4 and 1.1.1.1. Avoid forwarding back to Gatekeeper. |
+| Admin | HTTPS on 192.168.137.1 TCP 9444. Exclusive bind succeeded on 2026-12-11 and was released. TCP 9443 is occupied. |
+| Guardian | Existing process listens on 0.0.0.0 TCP 8443. Preserve its firewall rules and verify health before and after the pilot. |
+
+No Gatekeeper service, listener, firewall rule or client change has been deployed. Recheck all bindings before installation. If the VPN interface is absent, wait or fail closed for the listener. Never fall back to wildcard binding. Restrict inbound DNS to enrolled VPN peers and HTTPS to authorized admin peers on wg-server. Verify denial from outside the VPN. Keep host DNS, NAT, Guardian and other peers unchanged during the pilot.
+
+## First deliverable
+
+Open a GK-2 PR with docs/adr/0001-dns-topology.md, a resolver decision record, an isolated tests/integration/dns fixture and a reproducible test transcript with synthetic names and addresses. Use a disposable lab, keeping the live VPS out of CI. Evaluate Windows support, license, DNS over TCP and UDP, client identity preservation, policy reload, caching and failure recovery. Record an ADR before adding SQLite or any other dependency.
+
+The local Bridger checkout at 14cf0b5 contained a tunnel placeholder. Recheck the latest client before relying on profile import. Prove the lab with a controlled WireGuard client if Bridger is pending. Keep the two-device acceptance items open until tested on actual Mac and iPhone clients with separate peer addresses. Never copy a live profile or key into the repository. Test DNS selection, routes to the resolver, A and AAAA, reconnect and rollback. Browser encrypted DNS and cached answers can bypass domain decisions.
+
+## Pilot and recovery
+
+Obtain explicit rollout approval before touching the live network. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.
+
+Guardian reference material is optional for orientation. See guardian-server/CLAUDE.md, its .github/workflows and docs/vps-setup.md, guardian-core/tooling/github and bridger/docs/superpowers. Apply this repository's private settings and service names.
