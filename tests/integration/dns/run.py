@@ -26,6 +26,7 @@ import time
 from collections import namedtuple
 
 import dnswire
+import winhost
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SBIN_CANDIDATES = ("/opt/homebrew/sbin", "/usr/local/sbin", "/usr/sbin", "/sbin")
@@ -571,10 +572,35 @@ def unbound_version(unbound):
     return match.group(1) if match else "unknown version"
 
 
+def other_addresses(listen):
+    """Loopback addresses a resolver bound to listen must not answer on.
+
+    A tunnel address is neither of them, so both are probed: a wildcard IPv4 bind answers on
+    127.0.0.1 and would answer nothing on ::1.
+    """
+    return tuple(address for address in ("127.0.0.1", "::1") if address != listen)
+
+
+def windows_sockets(pid):
+    """Listening TCP and UDP endpoints of one process on Windows, as `protocol address:port`."""
+    found = set()
+    try:
+        for protocol, cmdlet, option in (("TCP", "Get-NetTCPConnection", "-State Listen "), ("UDP", "Get-NetUDPEndpoint", "")):
+            for row in winhost.query("%s %s-OwningProcess %d | Select-Object LocalAddress, LocalPort" % (cmdlet, option, pid)):
+                found.add("%s %s:%s" % (protocol, row.get("LocalAddress"), row.get("LocalPort")))
+    except winhost.QueryError as error:
+        return "not listed: %s" % error
+    return ", ".join(sorted(found)) or "none found"
+
+
 def sockets(pid):
-    """Network sockets of one process, from lsof when it is installed."""
+    """Listening sockets of one process: lsof where it is installed, PowerShell on Windows."""
+    if not pid:
+        return "not listed"
+    if os.name == "nt":
+        return windows_sockets(pid)
     lsof = shutil.which("lsof")
-    if not lsof or not pid:
+    if not lsof:
         return "not listed"
     done = subprocess.run([lsof, "-nP", "-a", "-p", str(pid), "-i"], capture_output=True, universal_newlines=True, timeout=30)
     found = set()
@@ -608,15 +634,18 @@ def fail_closed(lab):
 
 def listener_scope(lab):
     """The resolver must answer on its configured address and nowhere else on this host."""
-    other = "127.0.0.1" if ":" in lab.host else "::1"
-    observed, ok = Target(other, lab.port, 1.0).batch((("otherexample.test", "A", tcp, SILENT) for tcp in (False, True)))
+    others = other_addresses(lab.host)
+    probes = [(other, tcp) for other in others for tcp in (False, True)]
+    results = [Target(other, lab.port, 1.0).ask("otherexample.test", tcp=tcp) for other, tcp in probes]
+    ok = all(silent(result) for result in results)
+    observed = "; ".join("%s %s: %s" % (other, "TCP" if tcp else "UDP", describe(result)) for (other, tcp), result in zip(probes, results))
     try:
         pid = int(read(lab.path("resolver.pid")))
     except (OSError, ValueError):
         pid = None
     return (
         "Resolver listens on its configured address only",
-        "no answer on %s, no wildcard socket" % other,
+        "no answer on %s, no wildcard socket" % " and ".join(others),
         "%s; resolver sockets: %s" % (observed, sockets(pid)),
         ok,
     )

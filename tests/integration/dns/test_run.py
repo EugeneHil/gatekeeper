@@ -9,6 +9,7 @@ import unittest
 import dnswire
 import run
 from test_dnswire import QUESTION, header, record
+from test_winhost import powershell_on_path
 
 SOA = (
     bytes.fromhex("03 6e7331 04 74657374 00")
@@ -160,6 +161,28 @@ class SbindirTests(unittest.TestCase):
             finally:
                 os.environ["PATH"] = saved
             self.assertEqual(found, on_path)
+
+
+class ListenerScopeTests(unittest.TestCase):
+    def test_a_tunnel_listener_is_probed_on_both_loopback_addresses(self):
+        self.assertEqual(run.other_addresses("192.168.137.1"), ("127.0.0.1", "::1"))
+
+    def test_a_loopback_listener_is_probed_on_the_other_loopback_address_only(self):
+        self.assertEqual(run.other_addresses("127.0.0.1"), ("::1",))
+        self.assertEqual(run.other_addresses("::1"), ("127.0.0.1",))
+
+
+class WindowsSocketsTests(unittest.TestCase):
+    def test_listening_tcp_and_udp_endpoints_of_the_process_are_listed(self):
+        with powershell_on_path():
+            found = run.windows_sockets(4242)
+        self.assertEqual(found, "TCP 192.168.137.1:53, UDP 192.168.137.1:53")
+
+    def test_a_failed_query_is_not_shown_as_no_sockets(self):
+        with powershell_on_path():
+            found = run.windows_sockets(9999)
+        self.assertTrue(found.startswith("not listed: "), found)
+        self.assertIn("Access is denied", found)
 
 
 class LabSetupTests(unittest.TestCase):
