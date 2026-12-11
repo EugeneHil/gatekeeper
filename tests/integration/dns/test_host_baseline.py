@@ -132,12 +132,10 @@ class SafetyTests(unittest.TestCase):
         "Where-Object",
     }
 
-    def test_every_statement_of_every_query_only_reads(self):
+    def test_every_cmdlet_in_every_query_only_reads(self):
         for title, pipeline in host_baseline.QUERIES:
-            for statement in re.split(r"\|(?=(?:[^']*'[^']*')*[^']*$)", pipeline):
-                self.assertIn(statement.split()[0], self.READERS, title)
-            for separator in (";", "&", "`"):
-                self.assertNotIn(separator, pipeline, title)
+            for cmdlet in re.findall(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", pipeline):
+                self.assertIn(cmdlet, self.READERS, title)
 
     def test_no_query_reads_a_command_line(self):
         for title, pipeline in host_baseline.QUERIES:

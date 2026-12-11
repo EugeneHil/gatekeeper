@@ -20,7 +20,12 @@ SOA = (
     + struct.pack("!5I", 1, 3600, 600, 86400, 60)
 )
 
-SBIN = os.environ.get("UNBOUND_SBIN") or os.path.dirname(shutil.which("unbound") or "")
+SBIN = os.environ.get("UNBOUND_SBIN") or ""
+if not SBIN:
+    try:
+        SBIN = run.Lab.find_sbindir()
+    except run.LabError:
+        SBIN = ""
 UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound" + run.EXECUTABLE_SUFFIXES[0]))
 OPENSSL_INSTALLED = bool(shutil.which("openssl"))
 

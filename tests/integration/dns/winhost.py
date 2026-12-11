@@ -20,10 +20,10 @@ def script(pipeline):
     """The command for one pipeline: JSON on standard output, exit 1 when PowerShell logged an error.
 
     Without the exit, PowerShell returns 0 when a cmdlet fails without terminating the session
-    and a later cmdlet in the pipeline succeeds. Without -EnumsAsStrings, Windows PowerShell 5.1
-    prints enumeration values such as Forwarding or AddressFamily as numbers.
+    and a later cmdlet in the pipeline succeeds. Windows PowerShell 5.1 prints enumeration
+    values as numbers, so a query names the text of such a column itself.
     """
-    return "%s | ConvertTo-Json -Compress -Depth 4 -EnumsAsStrings; if ($Error.Count) { exit 1 }" % pipeline
+    return "%s | ConvertTo-Json -Compress -Depth 4; if ($Error.Count) { exit 1 }" % pipeline
 
 
 def rows(text):

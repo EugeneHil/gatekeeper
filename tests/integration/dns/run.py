@@ -200,7 +200,9 @@ def describe(result):
 def tidy(text, workdir):
     """Drop Unbound's timestamps, process tags and the work directory from a message."""
     text = re.sub(r"\[\d+\] \S+\[\d+:\d+\] ", "", text)
-    return " ".join(text.replace(workdir + os.sep, "").split())
+    for separator in ("/", "\\"):
+        text = text.replace(workdir + separator, "")
+    return " ".join(text.split())
 
 
 def silent(result):

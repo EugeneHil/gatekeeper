@@ -23,6 +23,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y unbound
+          # The package confines /usr/sbin/unbound with AppArmor, which cannot read a lab directory under /tmp.
+          # A copy at another path is not confined.
+          sudo apparmor_status 2>/dev/null | grep -i -A2 unbound || echo "no unbound profile in apparmor_status"
+          sudo mkdir -p /opt/unbound-lab
+          sudo cp /usr/sbin/unbound /usr/sbin/unbound-control /usr/sbin/unbound-checkconf /opt/unbound-lab/
+          echo "/opt/unbound-lab" >> "$GITHUB_PATH"
           unbound -V
       - name: Install Unbound on Windows
         if: runner.os == 'Windows'

@@ -34,7 +34,7 @@ QUERIES = (
     (
         "Tunnel adapters",
         "Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'wireguard|wintun|tap|tun' -or $_.Name -match '^wg' }"
-        " | Select-Object Name, InterfaceDescription, Status, ifIndex",
+        " | Select-Object Name, InterfaceDescription, @{n='Status';e={$_.Status.ToString()}}, ifIndex",
     ),
     (
         "Addresses in " + TUNNEL_NETWORK,
@@ -43,7 +43,8 @@ QUERIES = (
     ),
     (
         "Interfaces that forward",
-        "Get-NetIPInterface | Where-Object { $_.Forwarding -eq 'Enabled' } | Select-Object InterfaceAlias, AddressFamily, Forwarding",
+        "Get-NetIPInterface | Where-Object { $_.Forwarding -eq 'Enabled' } | Select-Object InterfaceAlias,"
+        " @{n='AddressFamily';e={$_.AddressFamily.ToString()}}, @{n='Forwarding';e={$_.Forwarding.ToString()}}",
     ),
     ("NAT", "Get-NetNat | Select-Object Name, InternalIPInterfaceAddressPrefix, Active"),
     (

@@ -107,7 +107,7 @@ class ScriptTests(unittest.TestCase):
     def test_the_command_prints_json_and_exits_1_when_powershell_logged_an_error(self):
         self.assertEqual(
             winhost.script("Get-NetNat"),
-            "Get-NetNat | ConvertTo-Json -Compress -Depth 4 -EnumsAsStrings; if ($Error.Count) { exit 1 }",
+            "Get-NetNat | ConvertTo-Json -Compress -Depth 4; if ($Error.Count) { exit 1 }",
         )
 
 
