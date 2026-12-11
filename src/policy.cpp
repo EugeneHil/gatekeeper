@@ -19,6 +19,36 @@ std::string rule_error(const std::string& domain, const std::string& reason) {
   return "invalid rule for '" + domain + "': " + reason;
 }
 
+// True when |name| is |ancestor| itself or one of its subdomains, on whole
+// labels only.
+bool is_at_or_below(const std::string& name, const std::string& ancestor) {
+  if (name == ancestor) {
+    return true;
+  }
+  const std::string suffix = "." + ancestor;
+  return name.size() > suffix.size() &&
+         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// The resolver reads exceptions before blocks and the first match decides, so
+// an exception at or above a blocked name would switch that block off without
+// any error at run time. Such a policy is rejected here instead.
+bool has_covering_exception(const std::vector<Rule>& rules, std::string& error) {
+  for (const Rule& allow : rules) {
+    if (allow.action != RuleAction::kAllow) {
+      continue;
+    }
+    for (const Rule& block : rules) {
+      if (block.action == RuleAction::kBlock && is_at_or_below(block.domain, allow.domain)) {
+        error = "allow exception '" + allow.domain + "' covers blocked name '" + block.domain +
+                "'; the resolver reads exceptions first, so that block would never apply";
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // A label is 1 to 63 characters of letters, digits and hyphens, and neither
 // starts nor ends with a hyphen. Non-ASCII bytes are rejected.
 bool valid_label(std::string_view label) {
@@ -51,8 +81,11 @@ std::optional<std::string> normalize_domain(std::string_view name) {
   }
   std::string lowered;
   lowered.reserve(name.size());
+  // Only A to Z changes case. Clearing bit 5 on every byte would turn some
+  // control characters into digits or a hyphen and admit them.
   std::transform(name.begin(), name.end(), std::back_inserter(lowered), [](char c) {
-    return static_cast<char>(static_cast<unsigned char>(c) | static_cast<unsigned char>(0x20));
+    const bool upper = c >= 'A' && c <= 'Z';
+    return upper ? static_cast<char>(c - 'A' + 'a') : c;
   });
   std::size_t start = 0;
   while (true) {
@@ -120,6 +153,9 @@ std::shared_ptr<const Policy> Policy::from_json(const std::string& json, std::st
     }
     policy->rules_.push_back(Rule{*domain, parsed});
   }
+  if (has_covering_exception(policy->rules_, error)) {
+    return nullptr;
+  }
   std::sort(policy->rules_.begin(), policy->rules_.end(),
             [](const Rule& a, const Rule& b) { return a.domain < b.domain; });
   error.clear();
@@ -133,11 +169,8 @@ Decision Policy::decide(std::string_view query_name) const {
   }
   const Rule* best = nullptr;
   for (const Rule& rule : rules_) {
-    const bool exact = *query == rule.domain;
-    const bool child = query->size() > rule.domain.size() &&
-                       query->compare(query->size() - rule.domain.size() - 1,
-                                      rule.domain.size() + 1, "." + rule.domain) == 0;
-    if ((exact || child) && (best == nullptr || best->domain.size() < rule.domain.size())) {
+    if (is_at_or_below(*query, rule.domain) &&
+        (best == nullptr || best->domain.size() < rule.domain.size())) {
       best = &rule;
     }
   }

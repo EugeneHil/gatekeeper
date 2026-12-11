@@ -34,6 +34,10 @@ TEST(NormalizeDomain, RejectsInvalidNames) {
   EXPECT_FALSE(normalize_domain("a_b.test").has_value());
   EXPECT_FALSE(normalize_domain("*.test").has_value());
   EXPECT_FALSE(normalize_domain("exämple.test").has_value());
+  // Control characters are rejected, never folded into a digit or a hyphen.
+  EXPECT_FALSE(normalize_domain(std::string("exa\020mple.test")).has_value());
+  EXPECT_FALSE(normalize_domain(std::string("exa\rmple.test")).has_value());
+  EXPECT_FALSE(normalize_domain(std::string("a\021") + "b.test").has_value());
   EXPECT_TRUE(normalize_domain("1a.test").has_value());
   EXPECT_TRUE(normalize_domain("a-b.test").has_value());
 }
@@ -114,6 +118,34 @@ TEST(PolicyEngine, RejectsInvalidDocuments) {
   EXPECT_FALSE(
       Policy::from_json(R"({"version":1,"rules":[{"domain":"*.test","action":"block"}]})", error));
   EXPECT_FALSE(Policy::from_json(R"({"version":1,"rules":[{"action":"block"}]})", error));
+}
+
+TEST(PolicyEngine, RejectsAnExceptionThatCoversABlockedName) {
+  std::string error;
+  // The resolver reads exceptions before blocks and the first match decides, so
+  // this exception would switch the block off without any error at run time.
+  EXPECT_FALSE(Policy::from_json(R"({"version":1,"rules":[)"
+                                 R"({"domain":"example.test","action":"allow"},)"
+                                 R"({"domain":"bad.example.test","action":"block"}]})",
+                                 error));
+  EXPECT_NE(error.find("covers"), std::string::npos) << error;
+  EXPECT_FALSE(Policy::from_json(R"({"version":1,"rules":[)"
+                                 R"({"domain":"example.test","action":"allow"},)"
+                                 R"({"domain":"bad.example.test","action":"block"},)"
+                                 R"({"domain":"other.test","action":"block"}]})",
+                                 error));
+  // An exception inside a blocked name is the intended shape.
+  EXPECT_TRUE(Policy::from_json(R"({"version":1,"rules":[)"
+                                R"({"domain":"example.test","action":"block"},)"
+                                R"({"domain":"safe.example.test","action":"allow"}]})",
+                                error))
+      << error;
+  // Names that do not overlap do not interact.
+  EXPECT_TRUE(Policy::from_json(R"({"version":1,"rules":[)"
+                                R"({"domain":"example.test","action":"allow"},)"
+                                R"({"domain":"other.test","action":"block"}]})",
+                                error))
+      << error;
 }
 
 TEST(PolicyEngine, RulesKeepNormalizedOrderForRenderers) {
