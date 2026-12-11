@@ -628,8 +628,26 @@ def fail_closed(lab):
         outcome,
         "; ".join("%s %s: %s" % (host, "TCP" if tcp else "UDP", describe(result)) for host, tcp, result in answers),
     )
-    ok = outcome != "unbound stayed up" and all(silent(result) for _, _, result in answers)
+    ok = fails_closed(outcome, [result for _, _, result in answers])
     return "Listener fails closed when its address is absent", "unbound exits, no answer on port %d" % port, observed, ok
+
+
+def fails_closed(outcome, answers):
+    """Whether unbound exited over the absent address and nothing answers on the port it was given.
+
+    Another exit, over a refused control port for example, proves nothing about the listen address.
+    """
+    return ABSENT_ADDRESS in outcome and all(silent(result) for result in answers)
+
+
+def wildcard(listing, port):
+    """Whether a socket listing shows a listener on every address of that port."""
+    for entry in listing.split(", "):
+        _, _, endpoint = entry.partition(" ")
+        address, _, number = endpoint.rpartition(":")
+        if number == str(port) and address in ("*", "0.0.0.0", "::", "[::]"):
+            return True
+    return False
 
 
 def listener_scope(lab):
@@ -637,16 +655,17 @@ def listener_scope(lab):
     others = other_addresses(lab.host)
     probes = [(other, tcp) for other in others for tcp in (False, True)]
     results = [Target(other, lab.port, 1.0).ask("otherexample.test", tcp=tcp) for other, tcp in probes]
-    ok = all(silent(result) for result in results)
     observed = "; ".join("%s %s: %s" % (other, "TCP" if tcp else "UDP", describe(result)) for (other, tcp), result in zip(probes, results))
     try:
         pid = int(read(lab.path("resolver.pid")))
     except (OSError, ValueError):
         pid = None
+    listing = sockets(pid)
+    ok = all(silent(result) for result in results) and not wildcard(listing, lab.port)
     return (
         "Resolver listens on its configured address only",
         "no answer on %s, no wildcard socket" % " and ".join(others),
-        "%s; resolver sockets: %s" % (observed, sockets(pid)),
+        "%s; resolver sockets: %s" % (observed, listing),
         ok,
     )
 
@@ -755,6 +774,14 @@ def outage(lab, report):
 def log_review(lab, report):
     log = lab.read_log("resolver.log")
     lines = log.splitlines()
+    if "start of service" not in log:
+        report.check(
+            LAST_CHECK,
+            "a written resolver log without the probe names",
+            "resolver log has %d lines and none from the start of service, so it may not have been written" % len(lines),
+            False,
+        )
+        return
     found = sorted(name for name in lab.names if name.rstrip(".") in log)
     report.check(
         "Default resolver log holds no query names",

@@ -8,7 +8,7 @@ import unittest
 
 import dnswire
 import run
-from test_dnswire import QUESTION, header, record
+from test_dnswire import ADDRESS, QUESTION, header, record
 from test_winhost import Answer, powershell_on_path
 
 SOA = (
@@ -190,6 +190,66 @@ class WindowsSocketsTests(unittest.TestCase):
         found = self.sockets(9999, udp_error="Get-NetUDPEndpoint : Access is denied")
         self.assertTrue(found.startswith("not listed: "), found)
         self.assertIn("Access is denied", found)
+
+
+class FailClosedVerdictTests(unittest.TestCase):
+    EXITED = "absent.conf exited with code 1: error: can't bind socket: %s"
+    SILENT = ["no answer: Connection refused"] * 4
+
+    def test_an_exit_over_another_address_does_not_count_as_failing_closed(self):
+        other = self.EXITED % "Address already in use for 127.0.0.1 port 8955"
+        self.assertFalse(run.fails_closed(other, self.SILENT))
+        self.assertFalse(run.fails_closed("unbound stayed up", self.SILENT))
+
+    def test_an_exit_over_the_absent_address_with_no_answer_fails_closed(self):
+        absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
+        self.assertTrue(run.fails_closed(absent, self.SILENT))
+
+    def test_an_answer_on_the_port_fails_closed_even_when_unbound_exited(self):
+        absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
+        answered = dnswire.Response(header(0x8180, answers=1) + QUESTION + record(1, 60, ADDRESS))
+        self.assertFalse(run.fails_closed(absent, self.SILENT[:3] + [answered]))
+
+
+class WildcardTests(unittest.TestCase):
+    def test_a_wildcard_listener_on_the_resolver_port_is_a_wildcard_bind(self):
+        self.assertTrue(run.wildcard("TCP *:5302, UDP *:5302", 5302))
+        self.assertTrue(run.wildcard("TCP 0.0.0.0:53, UDP 0.0.0.0:53", 53))
+        self.assertTrue(run.wildcard("TCP [::]:53", 53))
+
+    def test_wildcard_sockets_on_other_ports_do_not_count(self):
+        self.assertFalse(run.wildcard("TCP 127.0.0.1:8953, UDP *:54321, TCP 127.0.0.1:5302", 5302))
+
+    def test_an_unavailable_listing_is_not_taken_as_a_wildcard(self):
+        self.assertFalse(run.wildcard("not listed", 5302))
+        self.assertFalse(run.wildcard("not listed: Get-NetUDPEndpoint : Access is denied", 5302))
+
+
+class LogReviewTests(unittest.TestCase):
+    START = "[1] unbound[7:0] info: start of service (unbound 1.22.0).\n"
+
+    def review(self, log):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            lab.names = {"example.test."}
+            if log is not None:
+                run.write(lab.path("resolver.log"), log)
+            report = run.Report([])
+            run.log_review(lab, report)
+            return report.checks[0]
+
+    def test_a_missing_log_does_not_pass_as_a_log_without_query_names(self):
+        self.assertFalse(self.review(None).ok)
+
+    def test_a_log_without_the_start_of_service_line_does_not_pass(self):
+        self.assertFalse(self.review("").ok)
+
+    def test_a_log_with_a_query_name_fails(self):
+        check = self.review(self.START + "[1] unbound[7:0] info: 127.0.0.1 example.test. A IN\n")
+        self.assertFalse(check.ok)
+
+    def test_a_started_log_without_query_names_passes(self):
+        self.assertTrue(self.review(self.START).ok)
 
 
 class LabSetupTests(unittest.TestCase):
