@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""DNS lab fixture for ADR 0001 and ADR 0002.
+
+Unbound runs in forwarding mode with two RPZ policy files and a controlled
+upstream. The probes cover the behaviour the design relies on.
+
+    python3 run.py local                             everything on loopback, writes a transcript
+    python3 run.py serve [--listen ADDR] [--port N]  upstream and resolver only, for probes from elsewhere
+    python3 run.py probe --target HOST:PORT          stateless probes against a served resolver
+    python3 run.py probe --target HOST:PORT --expect-silence
+
+Standard library only. Nothing here changes the DNS settings of the host.
+"""
+
+import argparse
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import namedtuple
+
+import dnswire
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SBIN_CANDIDATES = ("/opt/homebrew/sbin", "/usr/local/sbin", "/usr/sbin", "/sbin")
+# Exceptions come first: Unbound reads RPZ sections in order and the first match decides.
+RPZ_ZONES = {
+    "exceptions": "exceptions.rpz.gatekeeper.test.",
+    "blocks": "blocks.rpz.gatekeeper.test.",
+}
+ZONES = tuple(RPZ_ZONES)
+# Each rule needs two records: a bare trigger matches one name, a wildcard its children.
+# The trigger has to sit inside its RPZ zone, so the zone name is part of the owner.
+BLOCK_RECORD = "%s\t300\tIN\tCNAME\t.\n"
+ALLOW_RECORD = "%s\t300\tIN\tCNAME\trpz-passthru.\n"
+# Documentation range, so no host has it assigned.
+ABSENT_ADDRESS = "192.0.2.1"
+SILENT = "SILENT"
+MALFORMED_LINE = "this line is not a DNS record\n"
+
+FIRST_CHECK = "Private resolution probe fails before the resolver starts"
+LAST_CHECK = "Default resolver log holds no query names"
+LOCAL_SCOPE = "Loopback on one host. This is not Windows, not a WireGuard tunnel and not the pilot resolver version unless the environment says so."
+AWAITING_LIVE_LAB = (
+    "Unbound 1.26.3 as a Windows service: verified installer signature, start after boot and after wg-server appears.",
+    "The listener on 192.168.137.1 only, failing closed while wg-server is absent.",
+    "UDP and TCP 53 from the enrolled peer at 192.168.137.2, and no answer from outside the VPN.",
+    "Refusal of a VPN peer that has no policy, seen from that peer.",
+    "A public upstream candidate instead of the loopback one, and the DNSSEC validation choice.",
+    "Bridger on Mac and iPhone: imported DNS and routes, A and AAAA from the device, reconnect and rollback.",
+)
+
+FORWARDED = (
+    ("otherexample.test", "A", ("NOERROR", "198.51.100.30")),
+    ("otherexample.test", "AAAA", ("NOERROR", "2001:db8:1::30")),
+)
+BLOCKED = (
+    ("example.test", "A", "NXDOMAIN"),
+    ("example.test", "AAAA", "NXDOMAIN"),
+    ("EXAMPLE.test", "A", "NXDOMAIN"),
+)
+BLOCKED_CHILDREN = (
+    ("www.example.test", "A", "NXDOMAIN"),
+    ("deep.www.example.test", "A", "NXDOMAIN"),
+)
+EXCEPTION = (
+    ("safe.example.test", "A", ("NOERROR", "192.0.2.20")),
+    ("safe.example.test", "AAAA", ("NOERROR", "2001:db8::20")),
+    ("a.safe.example.test", "A", ("NOERROR", "192.0.2.21")),
+)
+
+Result = namedtuple("Result", "number name expected observed ok")
+
+
+class LabError(Exception):
+    """The lab could not be set up or a process did not behave."""
+
+
+def read(path):
+    with open(path, encoding="utf-8") as source:
+        return source.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as target:
+        target.write(text)
+
+
+def template(name):
+    return read(os.path.join(HERE, name))
+
+
+def render(text, values):
+    """Fill {{name}} placeholders and refuse any placeholder left behind."""
+
+    def fill(match):
+        if match.group(1) not in values:
+            raise KeyError(match.group(1))
+        return str(values[match.group(1)])
+
+    filled = re.sub(r"\{\{(\w+)\}\}", fill, text)
+    leftover = re.search(r"\{\{.*?\}\}", filled)
+    if leftover:
+        raise ValueError("placeholder not filled: %s" % leftover.group(0))
+    return filled
+
+
+def table(rows):
+    return "\n".join("| " + " | ".join(str(cell) for cell in row) + " |" for row in rows)
+
+
+def render_transcript(text, report, scope):
+    """Fill a transcript template from a report."""
+    passed = len(report.checks) - len(report.failed())
+    return render(
+        text,
+        {
+            "scope": scope,
+            "summary": "%d of %d checks passed" % (passed, len(report.checks)),
+            "environment": table(report.environment),
+            "checks": table(
+                (check.number, check.name, check.expected, check.observed, "PASS" if check.ok else "FAIL")
+                for check in report.checks
+            ),
+            "observations": table(("O%d" % number, name, value) for number, (name, value) in enumerate(report.observations, 1)),
+            "awaiting": "\n".join("- " + item for item in AWAITING_LIVE_LAB),
+        },
+    )
+
+
+def upstream_queries(log, name, qtype):
+    """Count the queries the controlled upstream logged for name and type."""
+    pattern = r"info: \S+ %s %s IN$" % (re.escape(dnswire.canonical(name)), qtype)
+    return len(re.findall(pattern, log, re.M))
+
+
+def rule_records(zone, name):
+    """The two RPZ records one rule needs: bare for the name, wildcard for its children."""
+    record = BLOCK_RECORD if zone == "blocks" else ALLOW_RECORD
+    trigger = dnswire.canonical(name) + RPZ_ZONES[zone]
+    return record % trigger + record % ("*." + trigger)
+
+
+def describe(result):
+    if not isinstance(result, dnswire.Response):
+        return str(result)
+    if result.answers:
+        return result.rcode + " " + " ".join("%s=%s" % (rtype, data) for _, rtype, _, data in result.answers)
+    soa = [name for name, rtype, _, _ in result.authority if rtype == "SOA"]
+    return "%s, no answer records%s" % (result.rcode, ", %s SOA in authority" % soa[0] if soa else "")
+
+
+def tidy(text, workdir):
+    """Drop Unbound's timestamps, process tags and the work directory from a message."""
+    text = re.sub(r"\[\d+\] \S+\[\d+:\d+\] ", "", text)
+    return " ".join(text.replace(workdir + os.sep, "").split())
+
+
+def silent(result):
+    return not isinstance(result, dnswire.Response)
+
+
+def satisfies(result, expected):
+    """Compare a probe result with what a check expects.
+
+    expected is an rcode without answer records, an rcode with one address,
+    NXDOMAIN with an SOA, or SILENT for a probe that must stay unanswered.
+    """
+    if expected == SILENT:
+        return silent(result)
+    if not isinstance(result, dnswire.Response):
+        return False
+    if expected == "NXDOMAIN with SOA":
+        return result.rcode == "NXDOMAIN" and any(rtype == "SOA" for _, rtype, _, _ in result.authority)
+    if isinstance(expected, str):
+        return result.rcode == expected and not result.answers
+    rcode, address = expected
+    return result.rcode == rcode and result.addresses(result.qtype) == [address]
+
+
+class Report:
+    """Checks carry a verdict. Observations only record what this build does."""
+
+    def __init__(self, environment):
+        self.environment = environment
+        self.checks = []
+        self.observations = []
+
+    def check(self, name, expected, observed, ok):
+        self.checks.append(Result("L%d" % (len(self.checks) + 1), name, expected, observed, ok))
+
+    def observe(self, name, value):
+        self.observations.append((name, value))
+
+    def failed(self):
+        return [check for check in self.checks if not check.ok]
+
+    @property
+    def passed(self):
+        return bool(self.checks) and not self.failed()
+
+
+class Target:
+    """Sends probes to one resolver address."""
+
+    def __init__(self, host, port, timeout=3.0):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.names = set()
+
+    def ask(self, name, qtype="A", tcp=False, timeout=None):
+        """Send one query. A failed probe returns as its error text, not as a Response."""
+        self.names.add(dnswire.canonical(name))
+        try:
+            return dnswire.query(self.host, self.port, name, qtype, tcp=tcp, timeout=timeout or self.timeout)
+        except dnswire.ProbeError as error:
+            return "no answer: %s" % error
+
+    def batch(self, cases):
+        """Run (name, type, tcp, expected) probes. Return what was seen and whether all of them satisfy their expectation."""
+        cases, results = tuple(cases), []
+        for name, qtype, tcp, _ in cases:
+            results.append(self.ask(name, qtype, tcp))
+        observed = "; ".join(
+            "%s %s %s: %s" % (name, qtype, "TCP" if tcp else "UDP", describe(result))
+            for (name, qtype, tcp, _), result in zip(cases, results)
+        )
+        return observed, all(satisfies(result, case[3]) for case, result in zip(cases, results))
+
+
+def stateless_checks(target, report):
+    """Checks that need only the resolver address and the baseline policy."""
+    cases = [(name, qtype, tcp, expected) for name, qtype, expected in FORWARDED for tcp in (False, True)]
+    observed, ok = target.batch(cases)
+    report.check("Allowed name is forwarded over UDP and TCP", "NOERROR with the upstream address", observed, ok)
+
+    cases = [(name, qtype, tcp, expected) for name, qtype, expected in BLOCKED for tcp in (False, True)]
+    observed, ok = target.batch(cases)
+    report.check("Blocked name answers NXDOMAIN over UDP and TCP", "NXDOMAIN", observed, ok)
+
+    cases = [(name, qtype, tcp, expected) for name, qtype, expected in BLOCKED_CHILDREN for tcp in (False, True)]
+    observed, ok = target.batch(cases)
+    report.check("Children of a blocked name answer NXDOMAIN over UDP and TCP", "NXDOMAIN", observed, ok)
+
+    cases = [(name, qtype, tcp, expected) for name, qtype, expected in EXCEPTION for tcp in (False, True)]
+    observed, ok = target.batch(cases)
+    report.check("Exception and its children are forwarded over UDP and TCP", "NOERROR with the upstream address", observed, ok)
+
+    missing = target.ask("nonexistent.otherexample.test")
+    report.check("A name missing upstream keeps the upstream NXDOMAIN", "NXDOMAIN with SOA", describe(missing), satisfies(missing, "NXDOMAIN with SOA"))
+
+
+class Lab(Target):
+    """Work directory, Unbound processes and policy activation for one lab session."""
+
+    def __init__(self, options):
+        Target.__init__(self, options.listen, options.port, options.timeout)
+        self.o = options
+        self.owns_workdir = not options.workdir
+        self.workdir = options.workdir or tempfile.mkdtemp(prefix="gatekeeper-dns-")
+        os.makedirs(os.path.join(self.workdir, "policy"), exist_ok=True)
+        sbin = options.sbindir or self.find_sbindir()
+        self.unbound, self.control, self.checkconf, self.setup = (
+            self.binary(sbin, name) for name in ("unbound", "unbound-control", "unbound-checkconf", "unbound-control-setup")
+        )
+        self.upstream_host = "::1" if ":" in options.listen else "127.0.0.1"
+        self.resolver_conf = self.path("resolver.conf")
+        self.upstream_conf = self.path("upstream.conf")
+        self.processes = []
+        self.handles = []
+
+    @staticmethod
+    def find_sbindir():
+        found = shutil.which("unbound")
+        for candidate in ([os.path.dirname(found)] if found else []) + list(SBIN_CANDIDATES):
+            if os.path.isfile(os.path.join(candidate, "unbound")):
+                return candidate
+        raise LabError("unbound is not installed; pass --sbindir")
+
+    @staticmethod
+    def binary(sbin, name):
+        for suffix in ("", ".exe"):
+            path = os.path.join(sbin, name + suffix)
+            if os.path.isfile(path):
+                return path
+        raise LabError("%s not found in %s" % (name, sbin))
+
+    def path(self, name):
+        return os.path.join(self.workdir, name)
+
+    def zone_path(self, zone):
+        return self.path(os.path.join("policy", zone + ".rpz"))
+
+    def resolver_values(self, listen=None, port=None, control_port=None, zones=None, tag=""):
+        """Values for unbound.conf.in. The candidate and absent variants only change paths and ports."""
+        zones = zones or {zone: self.zone_path(zone) for zone in ZONES}
+        listen = listen or self.o.listen
+        return {
+            "workdir": self.workdir,
+            "listen": listen,
+            "port": port or self.o.port,
+            "do_ip6": "yes" if ":" in listen else "no",
+            "allow": '"%s"' % self.o.allow if ":" in self.o.allow else self.o.allow,
+            "exceptions_zone": zones["exceptions"],
+            "blocks_zone": zones["blocks"],
+            "upstream": "%s@%d" % (self.upstream_host, self.o.upstream_port),
+            "control_port": control_port or self.o.control_port,
+            "logfile": self.path("resolver%s.log" % tag),
+            "pidfile": self.path("resolver%s.pid" % tag),
+        }
+
+    def write_files(self):
+        write(self.resolver_conf, render(template("unbound.conf.in"), self.resolver_values()))
+        write(
+            self.upstream_conf,
+            render(
+                template("upstream.conf.in"),
+                {
+                    "workdir": self.workdir,
+                    "host": self.upstream_host,
+                    "port": self.o.upstream_port,
+                    "do_ip6": "yes" if ":" in self.upstream_host else "no",
+                    "zone": self.path("test.zone"),
+                    "control_port": self.o.control_port + 1,
+                    "logfile": self.path("upstream.log"),
+                    "pidfile": self.path("upstream.pid"),
+                },
+            ),
+        )
+        shutil.copy(os.path.join(HERE, "test.zone"), self.path("test.zone"))
+        for zone in ZONES:
+            shutil.copy(os.path.join(HERE, "policy", zone + ".rpz"), self.zone_path(zone))
+        self.create_control_certificates()
+
+    def create_control_certificates(self):
+        names = ("unbound_server.key", "unbound_server.pem", "unbound_control.key", "unbound_control.pem")
+        if all(os.path.exists(self.path(name)) for name in names):
+            return
+        done = subprocess.run([self.setup, "-d", self.workdir], capture_output=True, universal_newlines=True, timeout=60)
+        if done.returncode != 0 or not all(os.path.exists(self.path(name)) for name in names):
+            output = (done.stderr.strip() or done.stdout.strip())[-300:]
+            raise LabError("unbound-control-setup could not create the control certificates: %s" % output)
+
+    def environment(self):
+        version = unbound_version(self.unbound)
+        return [
+            ("Resolver", "Unbound %s from %s" % (version, os.path.dirname(self.unbound))),
+            ("Controlled upstream", "Unbound %s on %s port %d, authoritative for test." % (version, self.upstream_host, self.o.upstream_port)),
+            ("Listener", "%s port %d, UDP and TCP; allowed clients %s" % (self.o.listen, self.o.port, self.o.allow)),
+            ("Control channel", "127.0.0.1 port %d" % self.o.control_port),
+            ("Host", "%s, %s" % (platform.platform(), platform.machine())),
+            ("Python", platform.python_version()),
+            ("Run at", time.strftime("%Y-%m-%d %H:%M %Z")),
+        ]
+
+    def launch(self, conf, ready):
+        """Start unbound with conf and return once ready() succeeds.
+
+        Raises LabError when the process exits or never becomes ready.
+        """
+        name = os.path.basename(conf)
+        errors = tempfile.TemporaryFile("w+")
+        process = subprocess.Popen([self.unbound, "-c", conf], stdout=subprocess.DEVNULL, stderr=errors)
+        self.processes.append(process)
+        self.handles.append(errors)
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        errors.seek(0)
+        output = tidy(errors.read(), self.workdir)
+        if process.returncode not in (None, 0):
+            raise LabError("%s exited with code %d: %s" % (name, process.returncode, output))
+        deadline = time.monotonic() + 8
+        while True:
+            try:
+                ready()
+                return
+            except (OSError, dnswire.ProbeError, subprocess.CalledProcessError):
+                if time.monotonic() >= deadline:
+                    raise LabError("%s does not answer: %s" % (name, output or "nothing logged")) from None
+                time.sleep(0.2)
+
+    def control_command(self, conf, *arguments):
+        command = [self.control, "-c", conf] + list(arguments)
+        return subprocess.run(command, capture_output=True, universal_newlines=True, timeout=20)
+
+    def control_ok(self, conf=None):
+        """Raise unless the daemon that reads conf answers its control channel."""
+        try:
+            self.control_command(conf or self.resolver_conf, "status").check_returncode()
+        except subprocess.TimeoutExpired:
+            raise subprocess.CalledProcessError(1, "status") from None
+
+    def wait_for_control(self, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                self.control_ok()
+                return True
+            except (OSError, subprocess.CalledProcessError):
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.2)
+
+    def upstream_ok(self):
+        dnswire.query(self.upstream_host, self.o.upstream_port, "otherexample.test", timeout=1)
+
+    def start_upstream(self):
+        self.launch(self.upstream_conf, self.upstream_ok)
+
+    def start_resolver(self):
+        self.launch(self.resolver_conf, self.control_ok)
+
+    def stop(self, conf, probe):
+        """Stop one daemon and wait until its probe stops succeeding."""
+        name = os.path.basename(conf)
+        try:
+            self.control_command(conf, "stop")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                probe()
+            except (OSError, dnswire.ProbeError, subprocess.CalledProcessError):
+                return
+            time.sleep(0.2)
+        raise LabError("%s did not stop" % name)
+
+    def stop_all(self):
+        for conf, probe in ((self.resolver_conf, self.control_ok), (self.upstream_conf, self.upstream_ok)):
+            try:
+                self.stop(conf, probe)
+            except LabError:
+                pass
+        for process in self.processes:
+            if process.poll() is None:
+                process.kill()
+        for handle in self.handles:
+            handle.close()
+
+    def read_log(self, name):
+        try:
+            return read(self.path(name))
+        except OSError:
+            return ""
+
+    def forwarded(self, name, qtype="A"):
+        """Queries the controlled upstream received for name and type."""
+        return upstream_queries(self.read_log("upstream.log"), name, qtype)
+
+    def validate(self, zones):
+        """Run unbound-checkconf on a config that points at the given policy files."""
+        candidate = self.path("candidate.conf")
+        write(candidate, render(template("unbound.conf.in"), self.resolver_values(zones=zones, tag="-candidate")))
+        done = subprocess.run([self.checkconf, candidate], capture_output=True, universal_newlines=True, timeout=60)
+        detail = tidy(done.stdout + done.stderr, self.workdir)
+        return done.returncode == 0, detail or "exit %d" % done.returncode
+
+    def activate(self, texts):
+        """The activation sequence Gatekeeper has to follow.
+
+        Writes candidates under temporary names, validates them with
+        unbound-checkconf, renames them into place and reloads. Nothing is
+        renamed or reloaded when validation fails. Returns (accepted, detail).
+        """
+        candidates = {zone: self.zone_path(zone) + ".tmp" for zone in ZONES}
+        for zone, text in zip(ZONES, texts):
+            write(candidates[zone], text)
+        accepted, detail = self.validate(candidates)
+        if not accepted:
+            return False, detail
+        for zone in ZONES:
+            os.replace(candidates[zone], self.zone_path(zone))
+        done = self.control_command(self.resolver_conf, "reload")
+        if done.returncode != 0:
+            return False, "unbound-control reload exit %d: %s" % (done.returncode, " ".join((done.stdout + done.stderr).split()))
+        if not self.wait_for_control(8):
+            return False, "unbound-control reload exit 0, but the daemon does not answer afterwards"
+        return True, "unbound-checkconf exit 0, files renamed, unbound-control reload exit 0"
+
+
+def unbound_version(unbound):
+    done = subprocess.run([unbound, "-V"], capture_output=True, universal_newlines=True, timeout=10)
+    match = re.search(r"^Version (\S+)", done.stdout + done.stderr, re.M)
+    return match.group(1) if match else "unknown version"
+
+
+def sockets(pid):
+    """Network sockets of one process, from lsof when it is installed."""
+    lsof = shutil.which("lsof")
+    if not lsof or not pid:
+        return "not listed"
+    done = subprocess.run([lsof, "-nP", "-a", "-p", str(pid), "-i"], capture_output=True, universal_newlines=True, timeout=30)
+    found = set()
+    for line in done.stdout.splitlines()[1:]:
+        fields = line.split()
+        listening = fields[-1] == "(LISTEN)"
+        found.add("%s %s" % (fields[-3] if listening else fields[-2], fields[-2] if listening else fields[-1]))
+    return ", ".join(found) or "none found"
+
+
+def fail_closed(lab):
+    """A resolver whose listen address is not assigned must exit instead of binding elsewhere."""
+    conf, port = lab.path("absent.conf"), lab.o.port + 1
+    values = lab.resolver_values(listen=ABSENT_ADDRESS, port=port, control_port=lab.o.control_port + 2, tag="-absent")
+    write(conf, render(template("unbound.conf.in"), values))
+    outcome = "unbound stayed up"
+    try:
+        lab.launch(conf, lambda: None)
+    except LabError as error:
+        outcome = str(error)
+    else:
+        lab.stop(conf, lambda: lab.control_ok(conf))
+    answers = [(host, tcp, Target(host, port, 1.0).ask("otherexample.test", tcp=tcp)) for host in ("127.0.0.1", "::1") for tcp in (False, True)]
+    observed = "%s; %s" % (
+        outcome,
+        "; ".join("%s %s: %s" % (host, "TCP" if tcp else "UDP", describe(result)) for host, tcp, result in answers),
+    )
+    ok = outcome != "unbound stayed up" and all(silent(result) for _, _, result in answers)
+    return "Listener fails closed when its address is absent", "unbound exits, no answer on port %d" % port, observed, ok
+
+
+def listener_scope(lab):
+    """The resolver must answer on its configured address and nowhere else on this host."""
+    other = "127.0.0.1" if ":" in lab.host else "::1"
+    observed, ok = Target(other, lab.port, 1.0).batch((("otherexample.test", "A", tcp, SILENT) for tcp in (False, True)))
+    try:
+        pid = int(read(lab.path("resolver.pid")))
+    except (OSError, ValueError):
+        pid = None
+    return (
+        "Resolver listens on its configured address only",
+        "no answer on %s, no wildcard socket" % other,
+        "%s; resolver sockets: %s" % (observed, sockets(pid)),
+        ok,
+    )
+
+
+def forwarding_balance(lab):
+    """Blocked names never reach the upstream, forwarded ones do."""
+    blocked = ("example.test", "www.example.test", "deep.www.example.test")
+    passed = ("otherexample.test", "safe.example.test", "a.safe.example.test")
+    counts = {name: lab.forwarded(name) for name in blocked + passed}
+    ok = not any(counts[name] for name in blocked) and all(counts[name] for name in passed)
+    observed = ", ".join("%s %d" % item for item in counts.items())
+    return "Blocked names never reach the upstream", "0 queries for blocked names, 1 or more for forwarded names", observed, ok
+
+
+def cache_hit(lab):
+    before = lab.forwarded("otherexample.test", "A")
+    again = lab.ask("otherexample.test")
+    after = lab.forwarded("otherexample.test", "A")
+    ok = satisfies(again, ("NOERROR", "198.51.100.30")) and before == after
+    return (
+        "A repeated query is answered from the cache",
+        "no new upstream query",
+        "%s; upstream queries for otherexample.test A: %d before, %d after" % (describe(again), before, after),
+        ok,
+    )
+
+
+def policy_scenario(lab, report):
+    """Policy update, rollback, precedence and validation. Returns the blocks text in force at the end."""
+    baseline = {zone: read(lab.zone_path(zone)) for zone in ZONES}
+
+    allowed = lab.ask("later.test")
+    seen, warm = lab.forwarded("later.test"), lab.forwarded("otherexample.test", "A")
+    texts = (baseline["exceptions"], baseline["blocks"] + rule_records("blocks", "later.test"))
+    accepted, detail = lab.activate(texts)
+    report.check("A validated policy update is activated", "accepted", detail, accepted)
+    observed, ok = lab.batch((("later.test", "A", False, "NXDOMAIN"), ("later.test", "A", True, "NXDOMAIN")))
+    ok = ok and satisfies(allowed, ("NOERROR", "192.0.2.40"))
+    report.check("The update blocks a name it just allowed", "NXDOMAIN over UDP and TCP", observed, ok)
+    now = lab.forwarded("later.test")
+    report.check(
+        "The update removes the answer cached before it",
+        "no new upstream query for the blocked name",
+        "upstream queries for later.test A: %d before the update, %d after" % (seen, now),
+        seen == 1 and now == seen,
+    )
+    lab.ask("otherexample.test")
+    now = lab.forwarded("otherexample.test", "A")
+    report.check(
+        "Reload flushes the cache",
+        "the next query for an allowed name reaches the upstream again",
+        "upstream queries for otherexample.test A: %d before the update, %d after" % (warm, now),
+        now == warm + 1,
+    )
+
+    accepted, detail = lab.activate(tuple(baseline[zone] for zone in ZONES))
+    observed, ok = lab.batch((("later.test", "A", False, ("NOERROR", "192.0.2.40")),))
+    report.check("Rollback restores the previous policy", "NOERROR 192.0.2.40", "%s (%s)" % (observed, detail), accepted and ok)
+
+    texts = (baseline["exceptions"] + rule_records("exceptions", "othertest.test"), baseline["blocks"] + rule_records("blocks", "bad.othertest.test"))
+    accepted, detail = lab.activate(texts)
+    expected = ("NOERROR", "192.0.2.62")
+    observed, ok = lab.batch((("bad.othertest.test", "A", False, expected), ("bad.othertest.test", "A", True, expected)))
+    report.check("The exceptions zone wins over a more specific block", "forwarded", "%s (%s)" % (observed, detail), accepted and ok)
+    report.observe("Precedence", "The exceptions zone is read before the blocks zone, whatever the specificity. Gatekeeper has to reject an exception that covers a blocked name.")
+
+    malformed = (texts[0], texts[1] + MALFORMED_LINE)
+    candidates = {zone: lab.zone_path(zone) + ".tmp" for zone in ZONES}
+    for zone, text in zip(ZONES, malformed):
+        write(candidates[zone], text)
+    accepted, detail = lab.validate(candidates)
+    report.check("Validation rejects a malformed policy file", "rejected", detail, not accepted)
+    accepted, detail = lab.validate({"exceptions": lab.zone_path("exceptions"), "blocks": lab.zone_path("blocks") + ".missing"})
+    report.check("Validation rejects a missing policy file", "rejected", detail, not accepted)
+    accepted, detail = lab.activate(malformed)
+    active = (
+        ("later.test", "A", False, ("NOERROR", "192.0.2.40")),
+        ("example.test", "A", False, "NXDOMAIN"),
+        ("bad.othertest.test", "A", False, ("NOERROR", "192.0.2.62")),
+    )
+    observed, ok = lab.batch(active)
+    report.check("Nothing changes while validation fails", "rejected, previous policy still active", "%s; activation %s" % (observed, "rejected" if not accepted else "accepted"), not accepted and ok and lab.wait_for_control(1))
+    return texts[1]
+
+
+def outage(lab, report):
+    lab.stop(lab.upstream_conf, lab.upstream_ok)
+    started = time.monotonic()
+    down = lab.ask("fresh.test", timeout=10)
+    report.observe("First SERVFAIL after the upstream stops", "%.1f s" % (time.monotonic() - started))
+    report.check("An upstream outage answers SERVFAIL", "SERVFAIL", describe(down), satisfies(down, "SERVFAIL"))
+    observed, ok = lab.batch((("example.test", "A", False, "NXDOMAIN"), ("www.example.test", "A", False, "NXDOMAIN")))
+    report.check("Blocked names still answer NXDOMAIN during the outage", "NXDOMAIN", observed, ok)
+    lab.start_upstream()
+    started = time.monotonic()
+    expected = ("NOERROR", "192.0.2.50")
+    back = lab.ask("fresh.test")
+    while not satisfies(back, expected) and time.monotonic() - started < 30:
+        time.sleep(1)
+        back = lab.ask("fresh.test")
+    waited = "%.1f s" % (time.monotonic() - started)
+    report.observe("Time until forwarded names resolve again after the upstream returns", waited)
+    report.check("Recovery needs no restart", "NOERROR 192.0.2.50 within 30 s", describe(back), satisfies(back, expected))
+
+
+def log_review(lab, report):
+    log = lab.read_log("resolver.log")
+    lines = log.splitlines()
+    found = sorted(name for name in lab.names if name.rstrip(".") in log)
+    report.check(
+        "Default resolver log holds no query names",
+        "none of the %d probe names" % len(lab.names),
+        "%d of %d probe names in %d log lines" % (len(found), len(lab.names), len(lines)),
+        not found,
+    )
+    addressed = [line for line in lines if lab.o.listen in line]
+    report.observe(
+        "Log lines with the address %s" % lab.o.listen,
+        "%d of %d. On loopback the client address equals the listener address." % (len(addressed), len(lines)),
+    )
+    for line in addressed[:3]:
+        report.observe("Such a line", " ".join(line.split()[2:]))
+
+
+def unvalidated_reload(lab, report, blocks):
+    """What happens when Gatekeeper skips validation. Destructive, so it runs last."""
+    write(lab.zone_path("blocks"), blocks + MALFORMED_LINE)
+    done = lab.control_command(lab.resolver_conf, "reload")
+    alive = lab.wait_for_control(5)
+    reasons = [" ".join(line.split()[2:]) for line in lab.read_log("resolver.log").splitlines() if "fatal" in line or "error:" in line]
+    summary = "unbound-control reload exit %d (%s); daemon answers afterwards: %s; %s" % (
+        done.returncode,
+        " ".join((done.stdout + done.stderr).split()) or "no output",
+        "yes" if alive else "no",
+        "; ".join(reasons[-2:]) or "no error logged",
+    )
+    report.observe("Reload of a malformed file that skipped validation", tidy(summary, lab.workdir))
+
+
+def perform_local(options):
+    """Run the whole lab on one host. The report is also returned when the lab itself fails."""
+    lab = Lab(options)
+    report = Report([])
+    try:
+        report.environment = lab.environment()
+        lab.write_files()
+        before = lab.ask("otherexample.test")
+        report.check(FIRST_CHECK, "no answer", describe(before), silent(before))
+        report.check(*fail_closed(lab))
+        lab.start_upstream()
+        lab.start_resolver()
+        report.check(*listener_scope(lab))
+        stateless_checks(lab, report)
+        blocked, upstream = lab.ask("example.test"), lab.ask("nonexistent.otherexample.test")
+        if isinstance(blocked, dnswire.Response) and isinstance(upstream, dnswire.Response):
+            report.observe(
+                "Authority records in a blocked NXDOMAIN and in an upstream NXDOMAIN",
+                "%d and %d. Without an SOA a client has nothing to cache the block by." % (len(blocked.authority), len(upstream.authority)),
+            )
+        report.check(*forwarding_balance(lab))
+        report.check(*cache_hit(lab))
+        blocks = policy_scenario(lab, report)
+        outage(lab, report)
+        log_review(lab, report)
+        unvalidated_reload(lab, report, blocks)
+    except LabError as error:
+        report.check("Lab runs to the end", "no lab error", str(error), False)
+    finally:
+        lab.stop_all()
+        if lab.owns_workdir:
+            if report.passed and not options.keep:
+                shutil.rmtree(lab.workdir, ignore_errors=True)
+            else:
+                print("lab files kept in %s" % lab.workdir)
+    return report
+
+
+def perform_probe(host, port, silence=False, timeout=3.0):
+    target = Target(host, port, timeout)
+    report = Report([])
+    if silence:
+        observed, ok = target.batch((("otherexample.test", "A", tcp, SILENT) for tcp in (False, True)))
+        report.check("Target answers nothing", "no answer over UDP and TCP", observed, ok)
+    else:
+        stateless_checks(target, report)
+    return report
+
+
+def print_report(report):
+    for check in report.checks:
+        print("%-4s %-4s %s" % (check.number, "PASS" if check.ok else "FAIL", check.name))
+        if not check.ok:
+            print("      expected: %s\n      observed: %s" % (check.expected, check.observed))
+    for number, (name, value) in enumerate(report.observations, 1):
+        print("O%-3d      %s: %s" % (number, name, value))
+    print("%d of %d checks passed" % (len(report.checks) - len(report.failed()), len(report.checks)))
+
+
+def local_command(options):
+    report = perform_local(options)
+    print_report(report)
+    if options.transcript:
+        write(options.transcript, render_transcript(template(os.path.join("transcripts", "TEMPLATE.md")), report, LOCAL_SCOPE))
+        print("transcript: %s" % options.transcript)
+    return 0 if report.passed else 1
+
+
+def serve_command(options):
+    lab = Lab(options)
+    try:
+        lab.write_files()
+        lab.start_upstream()
+        lab.start_resolver()
+        print("resolver %s port %d, controlled upstream %s port %d; Ctrl-C stops both" % (lab.host, lab.port, lab.upstream_host, options.upstream_port), flush=True)
+        stopped = threading.Event()
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, lambda *_: stopped.set())
+        stopped.wait()
+    finally:
+        lab.stop_all()
+    return 0
+
+
+def probe_command(options):
+    host, _, port = options.target.rpartition(":")
+    report = perform_probe(host.strip("[]"), int(port), options.expect_silence, options.timeout)
+    print_report(report)
+    return 0 if report.passed else 1
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for name in ("local", "serve"):
+        command = commands.add_parser(name)
+        command.add_argument("--sbindir", help="directory with unbound, unbound-control, unbound-checkconf and unbound-control-setup")
+        command.add_argument("--listen", default="127.0.0.1", help="address the resolver binds; never a wildcard (default: 127.0.0.1)")
+        command.add_argument("--port", type=int, default=5302, help="resolver port (default: 5302)")
+        command.add_argument("--allow", default="127.0.0.0/8", help="clients allowed to query, as a CIDR range (default: 127.0.0.0/8)")
+        command.add_argument("--upstream-port", type=int, default=5301, help="controlled upstream port on loopback (default: 5301)")
+        command.add_argument("--control-port", type=int, default=8953, help="unbound-control port on loopback (default: 8953)")
+        command.add_argument("--workdir", help="keep every file here instead of a temporary directory")
+        command.add_argument("--keep", action="store_true", help="keep the temporary directory after the run")
+        command.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
+        command.add_argument("--transcript", help="local only: write the transcript here")
+    probe = commands.add_parser("probe")
+    probe.add_argument("--target", required=True, help="HOST:PORT of a served resolver")
+    probe.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")
+    probe.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    options = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        if options.mode == "local":
+            return local_command(options)
+        if options.mode == "serve":
+            return serve_command(options)
+        return probe_command(options)
+    except (LabError, ValueError) as error:
+        print("lab error: %s" % error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

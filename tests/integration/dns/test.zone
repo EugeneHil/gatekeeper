@@ -1,0 +1,33 @@
+; Controlled upstream records for the DNS lab. Synthetic names (RFC 6761 test.)
+; and documentation addresses (RFC 5737, RFC 3849). The short TTL keeps repeated
+; runs independent; the checks that need caching run within seconds of each other.
+$ORIGIN test.
+@	3600	IN	SOA	ns1.test. hostmaster.test. ( 1 3600 600 86400 60 )
+@	3600	IN	NS	ns1.test.
+ns1	3600	IN	A	192.0.2.53
+
+; Blocked by the baseline policy. The records exist so that only the resolver
+; can turn these names into NXDOMAIN.
+example		60	IN	A	192.0.2.10
+example		60	IN	AAAA	2001:db8::10
+www.example	60	IN	A	192.0.2.11
+deep.www.example	60	IN	A	192.0.2.12
+
+; Allowed by an exception inside the blocked name.
+safe.example	60	IN	A	192.0.2.20
+safe.example	60	IN	AAAA	2001:db8::20
+a.safe.example	60	IN	A	192.0.2.21
+
+; Not covered by any rule.
+otherexample	60	IN	A	198.51.100.30
+otherexample	60	IN	AAAA	2001:db8:1::30
+
+; Allowed at first and blocked by the policy update during the run.
+later		60	IN	A	192.0.2.40
+
+; Queried only around the upstream outage.
+fresh		60	IN	A	192.0.2.50
+
+; Precedence: the exceptions zone is read before the blocks zone.
+othertest	60	IN	A	192.0.2.61
+bad.othertest	60	IN	A	192.0.2.62

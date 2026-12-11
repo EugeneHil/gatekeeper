@@ -1,0 +1,8 @@
+; Blocks. A blocked name and its children answer NXDOMAIN, even when the name
+; exists upstream. Every rule is written twice: bare for the name, wildcard for
+; its children at any depth. The trigger sits inside the RPZ zone, so the zone
+; name is part of the owner name.
+blocks.rpz.gatekeeper.test.	3600	IN	SOA	localhost. hostmaster.gatekeeper.test. ( 1 3600 600 86400 60 )
+blocks.rpz.gatekeeper.test.	3600	IN	NS	localhost.
+example.test.blocks.rpz.gatekeeper.test.	300	IN	CNAME	.
+*.example.test.blocks.rpz.gatekeeper.test.	300	IN	CNAME	.

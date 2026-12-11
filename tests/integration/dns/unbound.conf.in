@@ -1,0 +1,48 @@
+# Resolver under test for the DNS lab, written from ADR 0002 and rendered by run.py.
+# Lab-only settings and why they are here:
+#   username, chroot       the lab process runs as the invoking user
+#   module-config          RPZ needs respip; the validator is left out because the
+#                          controlled upstream is not signed
+#   local-zone "test."     Unbound answers names under test. from a built-in static
+#                          zone; transparent sends them to the upstream instead
+#   do-not-query-localhost needed only because the controlled upstream is on loopback
+server:
+	username: ""
+	chroot: ""
+	directory: "{{workdir}}"
+	logfile: "{{logfile}}"
+	pidfile: "{{pidfile}}"
+	verbosity: 1
+	interface: {{listen}}
+	port: {{port}}
+	do-ip4: yes
+	do-ip6: {{do_ip6}}
+	access-control: {{allow}} allow
+	access-control: 0.0.0.0/0 refuse
+	access-control: "::/0" refuse
+	do-not-query-localhost: no
+	module-config: "respip iterator"
+	local-zone: "test." transparent
+	log-queries: no
+	log-replies: no
+	rpz:
+		name: "exceptions.rpz.gatekeeper.test."
+		zonefile: "{{exceptions_zone}}"
+		rpz-log: no
+	rpz:
+		name: "blocks.rpz.gatekeeper.test."
+		zonefile: "{{blocks_zone}}"
+		rpz-log: no
+
+forward-zone:
+	name: "."
+	forward-addr: {{upstream}}
+
+remote-control:
+	control-enable: yes
+	control-interface: 127.0.0.1
+	control-port: {{control_port}}
+	server-key-file: "{{workdir}}/unbound_server.key"
+	server-cert-file: "{{workdir}}/unbound_server.pem"
+	control-key-file: "{{workdir}}/unbound_control.key"
+	control-cert-file: "{{workdir}}/unbound_control.pem"

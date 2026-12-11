@@ -1,0 +1,165 @@
+"""Unit tests for the DNS lab fixture. The end-to-end tests need Unbound installed."""
+
+import os
+import shutil
+import struct
+import tempfile
+import unittest
+
+import dnswire
+import run
+from test_dnswire import QUESTION, header, record
+
+SOA = (
+    bytes.fromhex("03 6e7331 04 74657374 00")
+    + bytes.fromhex("0a 686f73746d6173746572 04 74657374 00")
+    + struct.pack("!5I", 1, 3600, 600, 86400, 60)
+)
+
+SBIN = os.environ.get("UNBOUND_SBIN") or os.path.dirname(shutil.which("unbound") or "")
+UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound"))
+
+
+class DescribeTests(unittest.TestCase):
+    def test_names_the_soa_that_tells_an_upstream_nxdomain_from_a_policy_one(self):
+        wire = header(0x8183, authority=1) + QUESTION + record(6, 60, SOA, name=bytes.fromhex("04 74657374 00"))
+        self.assertEqual(run.describe(dnswire.Response(wire)), "NXDOMAIN, no answer records, test. SOA in authority")
+
+    def test_a_policy_nxdomain_carries_no_soa(self):
+        self.assertEqual(run.describe(dnswire.Response(header(0x8183) + QUESTION)), "NXDOMAIN, no answer records")
+
+    def test_a_failed_probe_reads_as_its_error(self):
+        self.assertEqual(run.describe("no answer: Connection refused"), "no answer: Connection refused")
+
+
+class TidyTests(unittest.TestCase):
+    def test_drops_timestamps_process_tags_and_the_work_directory(self):
+        text = "[1797014077] unbound-checkconf[26506:0] error: parse error /tmp/lab/policy/blocks.rpz.tmp 12:10: Syntax error"
+        self.assertEqual(run.tidy(text, "/tmp/lab"), "error: parse error policy/blocks.rpz.tmp 12:10: Syntax error")
+
+
+class RenderTests(unittest.TestCase):
+    def test_fills_placeholders_from_the_values(self):
+        self.assertEqual(run.render("port: {{port}} user: {{user}}\n", {"port": 53, "user": "lab"}), "port: 53 user: lab\n")
+
+    def test_refuses_a_value_it_was_not_given(self):
+        with self.assertRaises(KeyError):
+            run.render("{{missing}}", {})
+
+    def test_refuses_a_placeholder_it_did_not_fill(self):
+        with self.assertRaises(ValueError):
+            run.render("port: {{port}} {{ port }}", {"port": 53})
+
+
+class UpstreamLogTests(unittest.TestCase):
+    LOG = (
+        "[1] unbound[7:0] info: start of service (unbound 1.22.0).\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. A IN\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. A IN NOERROR 0.000000 1 61\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. AAAA IN\n"
+    )
+
+    def test_counts_queries_but_not_replies(self):
+        self.assertEqual(run.upstream_queries(self.LOG, "otherexample.test", "A"), 1)
+
+    def test_matches_the_whole_name_and_type(self):
+        self.assertEqual(run.upstream_queries(self.LOG, "example.test", "A"), 0)
+        self.assertEqual(run.upstream_queries(self.LOG, "otherexample.test.", "AAAA"), 1)
+
+    def test_an_empty_log_counts_nothing(self):
+        self.assertEqual(run.upstream_queries("", "otherexample.test", "A"), 0)
+
+
+class RuleRecordTests(unittest.TestCase):
+    def test_a_block_rule_is_written_inside_the_rpz_zone(self):
+        self.assertEqual(
+            run.rule_records("blocks", "Example.test"),
+            "example.test.blocks.rpz.gatekeeper.test.\t300\tIN\tCNAME\t.\n"
+            "*.example.test.blocks.rpz.gatekeeper.test.\t300\tIN\tCNAME\t.\n",
+        )
+
+    def test_an_allow_rule_passes_the_query_through(self):
+        self.assertEqual(
+            run.rule_records("exceptions", "safe.example.test."),
+            "safe.example.test.exceptions.rpz.gatekeeper.test.\t300\tIN\tCNAME\trpz-passthru.\n"
+            "*.safe.example.test.exceptions.rpz.gatekeeper.test.\t300\tIN\tCNAME\trpz-passthru.\n",
+        )
+
+    def test_an_unknown_zone_is_refused(self):
+        with self.assertRaises(KeyError):
+            run.rule_records("other", "example.test")
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_each_check_and_observation_becomes_a_table_row(self):
+        report = run.Report([("Resolver", "Unbound 1.22.0")])
+        report.check("Allowed name is forwarded", "NOERROR", "NOERROR A=198.51.100.30", True)
+        report.check("Blocked name", "NXDOMAIN", "NOERROR", False)
+        report.observe("First SERVFAIL", "1.56 s")
+        text = run.render_transcript("{{summary}}\n{{environment}}\n{{checks}}\n{{observations}}\n", report, "loopback")
+        self.assertEqual(
+            text,
+            "1 of 2 checks passed\n"
+            "| Resolver | Unbound 1.22.0 |\n"
+            "| L1 | Allowed name is forwarded | NOERROR | NOERROR A=198.51.100.30 | PASS |\n"
+            "| L2 | Blocked name | NXDOMAIN | NOERROR | FAIL |\n"
+            "| O1 | First SERVFAIL | 1.56 s |\n",
+        )
+
+    def test_the_scope_and_the_open_items_are_part_of_the_transcript(self):
+        text = run.render_transcript("{{scope}}\n{{awaiting}}\n", run.Report([]), "loopback only")
+        self.assertEqual(text.splitlines()[0], "loopback only")
+        self.assertEqual(text.splitlines()[1], "- " + run.AWAITING_LIVE_LAB[0])
+
+    def test_a_report_passes_only_when_every_check_passes(self):
+        report = run.Report([])
+        report.check("One", "", "", True)
+        self.assertTrue(report.passed)
+        report.check("Two", "", "", False)
+        self.assertFalse(report.passed)
+
+
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+class LocalRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        options = run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(cls.tmp.name, "lab")])
+        cls.report = run.perform_local(options)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def failed(self):
+        return ["%s %s: expected %s, observed %s" % (c.number, c.name, c.expected, c.observed) for c in self.report.checks if not c.ok]
+
+    def test_starts_from_a_failing_private_resolution_probe(self):
+        first = self.report.checks[0]
+        self.assertEqual((first.number, first.name, first.ok), ("L1", run.FIRST_CHECK, True))
+
+    def test_reaches_the_last_check(self):
+        names = [check.name for check in self.report.checks]
+        self.assertEqual(names[-1], run.LAST_CHECK, "\n".join(names))
+
+    def test_every_check_passes(self):
+        self.assertEqual([], self.failed(), "\n".join(self.failed()))
+
+
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+class ProbeModeTests(unittest.TestCase):
+    def test_probe_passes_against_a_served_lab_and_silence_mode_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+                self.assertTrue(run.perform_probe("127.0.0.1", lab.port).passed)
+                self.assertFalse(run.perform_probe("127.0.0.1", lab.port, silence=True).passed)
+            finally:
+                lab.stop_all()
+
+
+if __name__ == "__main__":
+    unittest.main()
