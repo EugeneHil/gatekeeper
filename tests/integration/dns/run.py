@@ -320,6 +320,7 @@ class Lab(Target):
         self.upstream_conf = self.path("upstream.conf")
         self.processes = []
         self.handles = []
+        self.started = {}
 
     @staticmethod
     def find_sbindir(candidates=None, suffixes=EXECUTABLE_SUFFIXES):
@@ -344,6 +345,20 @@ class Lab(Target):
     def holds(self, name):
         """Whether the work directory holds name as a file."""
         return os.path.isfile(self.path(name))
+
+    def resolver_pid(self):
+        """The process id of the resolver.
+
+        From its pid file. Unbound 1.26.3 on Windows, started as a console process, wrote none,
+        so the process the lab started stands in while it is the one still running: on POSIX
+        that process is the parent that exits after the daemon has started.
+        """
+        try:
+            return int(read(self.path("resolver.pid")))
+        except (OSError, ValueError):
+            pass
+        process = self.started.get(self.resolver_conf)
+        return process.pid if process is not None and process.poll() is None else None
 
     def remove_workdir(self):
         """Remove the temporary directory, with the control keys in it. A directory the lab was given stays."""
@@ -463,6 +478,7 @@ class Lab(Target):
         errors = tempfile.TemporaryFile("w+")
         process = subprocess.Popen([self.unbound, "-c", conf], stdout=subprocess.DEVNULL, stderr=errors)
         self.processes.append(process)
+        self.started[conf] = process
         self.handles.append(errors)
         try:
             process.wait(timeout=3)
@@ -689,11 +705,7 @@ def listener_scope(lab):
     probes = [(other, tcp) for other in others for tcp in (False, True)]
     results = [Target(other, lab.port, 1.0).ask("otherexample.test", tcp=tcp) for other, tcp in probes]
     observed = "; ".join("%s %s: %s" % (other, "TCP" if tcp else "UDP", describe(result)) for (other, tcp), result in zip(probes, results))
-    try:
-        pid = int(read(lab.path("resolver.pid")))
-    except (OSError, ValueError):
-        pid = None
-    listing = sockets(pid)
+    listing = sockets(lab.resolver_pid())
     ok = all(silent(result) for result in results) and not wildcard(listing, lab.port)
     return (
         "Resolver listens on its configured address only",
@@ -831,17 +843,22 @@ def log_review(lab, report):
         report.observe("Such a line", " ".join(line.split()[2:]))
 
 
+def reasons(log, workdir):
+    """The error and fatal lines of a log, without their process tags."""
+    return [tidy(line, workdir) for line in log.splitlines() if "fatal" in line or "error:" in line]
+
+
 def unvalidated_reload(lab, report, blocks):
     """What happens when Gatekeeper skips validation. Destructive, so it runs last."""
     write(lab.zone_path("blocks"), blocks + MALFORMED_LINE)
     done = lab.control_command(lab.resolver_conf, "reload")
     alive = lab.wait_for_control(5)
-    reasons = [" ".join(line.split()[2:]) for line in lab.read_log("resolver.log").splitlines() if "fatal" in line or "error:" in line]
+    messages = reasons(lab.read_log("resolver.log"), lab.workdir)
     summary = "unbound-control reload exit %d (%s); daemon answers afterwards: %s; %s" % (
         done.returncode,
         " ".join((done.stdout + done.stderr).split()) or "no output",
         "yes" if alive else "no",
-        "; ".join(reasons[-2:]) or "no error logged",
+        "; ".join(messages[-2:]) or "no error logged",
     )
     report.observe("Reload of a malformed file that skipped validation", tidy(summary, lab.workdir))
     report.observe("A blocked name after that reload", describe(lab.ask("example.test")))

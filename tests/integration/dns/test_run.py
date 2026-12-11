@@ -4,6 +4,7 @@ import glob
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,14 @@ class TidyTests(unittest.TestCase):
         # Unbound on Windows names its program by its full path.
         text = "[1797017581] C:\\Program Files\\Unbound\\unbound.exe[8232:0] fatal error: could not open ports"
         self.assertEqual(run.tidy(text, "C:\\lab"), "fatal error: could not open ports")
+
+    def test_reasons_keep_only_the_messages_of_failed_lines(self):
+        log = (
+            "[1797017581] C:\\Program Files\\Unbound\\unbound.exe[420:0] info: start of service (unbound 1.26.3).\n"
+            "[1797017589] C:\\Program Files\\Unbound\\unbound.exe[420:0] error: parse error C:\\lab\\policy\\blocks.rpz 12:10: Syntax error\n"
+            "[1797017589] C:\\Program Files\\Unbound\\unbound.exe[420:0] fatal error: auth_zones could not be setup\n"
+        )
+        self.assertEqual(run.reasons(log, "C:\\lab"), ["error: parse error policy\\blocks.rpz 12:10: Syntax error", "fatal error: auth_zones could not be setup"])
 
 
 class CheckconfVerdictTests(unittest.TestCase):
@@ -291,6 +300,33 @@ class LogReviewTests(unittest.TestCase):
 
     def test_a_started_log_without_query_names_passes(self):
         self.assertTrue(self.review(self.START).ok)
+
+
+class ResolverPidTests(unittest.TestCase):
+    @staticmethod
+    def sleeper():
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def test_a_pid_file_names_the_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            run.write(lab.path("resolver.pid"), "4242\n")
+            self.assertEqual(lab.resolver_pid(), 4242)
+
+    def test_without_a_pid_file_the_started_process_stands_in_while_it_runs(self):
+        # Unbound 1.26.3 on Windows as a console process left no pid file.
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            self.assertIsNone(lab.resolver_pid())
+            started = lab.started[lab.resolver_conf] = self.sleeper()
+            try:
+                self.assertEqual(lab.resolver_pid(), started.pid)
+                started.kill()
+                started.wait()
+                self.assertIsNone(lab.resolver_pid())
+            finally:
+                if started.poll() is None:
+                    started.kill()
 
 
 class ShutdownTests(unittest.TestCase):
