@@ -20,6 +20,8 @@ See the [handoff](../../HANDOFF.md) for the approved Windows topology, port assi
 - [ ] In tests/integration/dns, show a failing private resolution probe. Bind a lab resolver to the tunnel address, restrict UDP and TCP 53 to VPN peers, and route that address through the tunnel. Verify both transports from a peer and rejection from outside.
 - [ ] Confirm the VPN endpoint resolves before connection and the prior resolver returns after disconnect. Commit the reproducible lab fixture and results.
 
+Progress 2026-12-11: [ADR 0001](../../adr/0001-dns-topology.md) and [ADR 0002](../../adr/0002-resolver-selection.md) are drafted from documentation alone and remain Proposed. Host confirmation, the tests/integration/dns fixture and transcript, and the Bridger checks on Mac and iPhone are still open, so no item above is complete.
+
 ## GK-3 · Deliver one domain policy
 
 - [ ] Add failing tests in tests/policy for exact names, subdomains, label boundaries, case, trailing dots, invalid rules and explicit allow exceptions. Example: block example.test and its children, allow safe.example.test, preserve otherexample.test.

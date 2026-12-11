@@ -4,6 +4,8 @@
 
 The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. Application development starts at GK-2 after PR #1 lands. Read [AGENTS.md](../AGENTS.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
 
+[ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound from documentation alone. Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 before accepting that choice or superseding it.
+
 Use Russian with the owner and English in Git. For authorized GitHub work use EugeneHil and commit as EugeneHil <7253357+EugeneHil@users.noreply.github.com>. Keep EugeneHil/gatekeeper private. Never run Guardian's public bootstrap script. Verify visibility and the current base before pushing.
 
 From a clean checkout after PR #1 merges, with Git, Python and pre-commit installed, run the following.
