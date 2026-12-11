@@ -1,0 +1,36 @@
+# Controlled upstream for the DNS lab, rendered by run.py: a second Unbound
+# instance that answers test. authoritatively from test.zone. It logs every
+# query, so the probes can tell whether the resolver under test forwarded a
+# name. This log is lab data, not the resolver log that ADR 0002 asks about.
+server:
+	username: ""
+	chroot: ""
+	directory: "{{workdir}}"
+	logfile: "{{logfile}}"
+	pidfile: "{{pidfile}}"
+	verbosity: 1
+	interface: {{host}}
+	port: {{port}}
+	do-ip4: yes
+	do-ip6: {{do_ip6}}
+	access-control: 127.0.0.0/8 allow
+	access-control: "::1/128" allow
+	access-control: 0.0.0.0/0 refuse
+	access-control: "::/0" refuse
+	local-zone: "test." nodefault
+	log-queries: yes
+	log-replies: yes
+	auth-zone:
+		name: "test."
+		zonefile: "{{zone}}"
+		for-downstream: yes
+		for-upstream: no
+
+remote-control:
+	control-enable: yes
+	control-interface: 127.0.0.1
+	control-port: {{control_port}}
+	server-key-file: "{{workdir}}/unbound_server.key"
+	server-cert-file: "{{workdir}}/unbound_server.pem"
+	control-key-file: "{{workdir}}/unbound_control.key"
+	control-cert-file: "{{workdir}}/unbound_control.pem"
