@@ -1,0 +1,483 @@
+"""Unit tests for the DNS lab fixture. The end-to-end tests need Unbound installed."""
+
+import glob
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import dnswire
+import run
+from test_dnswire import ADDRESS, QUESTION, header, record
+from test_winhost import Answer, powershell_on_path
+
+SOA = (
+    bytes.fromhex("03 6e7331 04 74657374 00")
+    + bytes.fromhex("0a 686f73746d6173746572 04 74657374 00")
+    + struct.pack("!5I", 1, 3600, 600, 86400, 60)
+)
+
+SBIN = os.environ.get("UNBOUND_SBIN") or ""
+if not SBIN:
+    try:
+        SBIN = run.Lab.find_sbindir()
+    except run.LabError:
+        SBIN = ""
+UNBOUND_INSTALLED = bool(SBIN) and os.path.isfile(os.path.join(SBIN, "unbound" + run.EXECUTABLE_SUFFIXES[0]))
+OPENSSL_INSTALLED = bool(shutil.which("openssl"))
+
+
+class DescribeTests(unittest.TestCase):
+    def test_names_the_soa_that_tells_an_upstream_nxdomain_from_a_policy_one(self):
+        wire = header(0x8183, authority=1) + QUESTION + record(6, 60, SOA, name=bytes.fromhex("04 74657374 00"))
+        self.assertEqual(run.describe(dnswire.Response(wire)), "NXDOMAIN, no answer records, test. SOA in authority")
+
+    def test_a_policy_nxdomain_carries_no_soa(self):
+        self.assertEqual(run.describe(dnswire.Response(header(0x8183) + QUESTION)), "NXDOMAIN, no answer records")
+
+    def test_a_failed_probe_reads_as_its_error(self):
+        self.assertEqual(run.describe("no answer: Connection refused"), "no answer: Connection refused")
+
+
+class TidyTests(unittest.TestCase):
+    def test_drops_timestamps_process_tags_and_the_work_directory(self):
+        text = "[1797014077] unbound-checkconf[26506:0] error: parse error /tmp/lab/policy/blocks.rpz.tmp 12:10: Syntax error"
+        self.assertEqual(run.tidy(text, "/tmp/lab"), "error: parse error policy/blocks.rpz.tmp 12:10: Syntax error")
+
+    def test_drops_a_process_tag_whose_program_path_contains_a_space(self):
+        # Unbound on Windows names its program by its full path.
+        text = "[1797017581] C:\\Program Files\\Unbound\\unbound.exe[8232:0] fatal error: could not open ports"
+        self.assertEqual(run.tidy(text, "C:\\lab"), "fatal error: could not open ports")
+
+    def test_reasons_keep_only_the_messages_of_failed_lines(self):
+        log = (
+            "[1797017581] C:\\Program Files\\Unbound\\unbound.exe[420:0] info: start of service (unbound 1.26.3).\n"
+            "[1797017589] C:\\Program Files\\Unbound\\unbound.exe[420:0] error: parse error C:\\lab\\policy\\blocks.rpz 12:10: Syntax error\n"
+            "[1797017589] C:\\Program Files\\Unbound\\unbound.exe[420:0] fatal error: auth_zones could not be setup\n"
+        )
+        self.assertEqual(run.reasons(log, "C:\\lab"), ["error: parse error policy\\blocks.rpz 12:10: Syntax error", "fatal error: auth_zones could not be setup"])
+
+
+class CheckconfVerdictTests(unittest.TestCase):
+    def test_exit_0_without_an_error_or_a_warning_is_accepted(self):
+        self.assertTrue(run.checkconf_accepts(0, "unbound-checkconf: no errors in candidate.conf"))
+
+    def test_an_error_reported_with_exit_0_is_a_rejection(self):
+        # Unbound 1.26.3 on Windows: exit 0, the policy file error on standard error.
+        output = "unbound-checkconf: no errors in candidate.conf error: parse error policy\\blocks.rpz.tmp 12:10: Syntax error"
+        self.assertFalse(run.checkconf_accepts(0, output))
+
+    def test_a_warning_reported_with_exit_0_is_a_rejection(self):
+        output = "unbound-checkconf: no errors in candidate.conf warning: no zonefile policy\\blocks.rpz.missing for blocks.rpz.gatekeeper.test."
+        self.assertFalse(run.checkconf_accepts(0, output))
+
+    def test_a_nonzero_exit_is_a_rejection_whatever_it_said(self):
+        self.assertFalse(run.checkconf_accepts(1, "unbound-checkconf: no errors"))
+
+
+class RenderTests(unittest.TestCase):
+    def test_fills_placeholders_from_the_values(self):
+        self.assertEqual(run.render("port: {{port}} user: {{user}}\n", {"port": 53, "user": "lab"}), "port: 53 user: lab\n")
+
+    def test_refuses_a_value_it_was_not_given(self):
+        with self.assertRaises(KeyError):
+            run.render("{{missing}}", {})
+
+    def test_refuses_a_placeholder_it_did_not_fill(self):
+        with self.assertRaises(ValueError):
+            run.render("port: {{port}} {{ port }}", {"port": 53})
+
+
+class UpstreamLogTests(unittest.TestCase):
+    LOG = (
+        "[1] unbound[7:0] info: start of service (unbound 1.22.0).\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. A IN\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. A IN NOERROR 0.000000 1 61\n"
+        "[1] unbound[7:0] info: 127.0.0.1 otherexample.test. AAAA IN\n"
+    )
+
+    def test_counts_queries_but_not_replies(self):
+        self.assertEqual(run.upstream_queries(self.LOG, "otherexample.test", "A"), 1)
+
+    def test_matches_the_whole_name_and_type(self):
+        self.assertEqual(run.upstream_queries(self.LOG, "example.test", "A"), 0)
+        self.assertEqual(run.upstream_queries(self.LOG, "otherexample.test.", "AAAA"), 1)
+
+    def test_an_empty_log_counts_nothing(self):
+        self.assertEqual(run.upstream_queries("", "otherexample.test", "A"), 0)
+
+
+class RuleRecordTests(unittest.TestCase):
+    def test_a_block_rule_is_written_inside_the_rpz_zone(self):
+        self.assertEqual(
+            run.rule_records("blocks", "Example.test"),
+            "example.test.blocks.rpz.gatekeeper.test.\t300\tIN\tCNAME\t.\n"
+            "*.example.test.blocks.rpz.gatekeeper.test.\t300\tIN\tCNAME\t.\n",
+        )
+
+    def test_an_allow_rule_passes_the_query_through(self):
+        self.assertEqual(
+            run.rule_records("exceptions", "safe.example.test."),
+            "safe.example.test.exceptions.rpz.gatekeeper.test.\t300\tIN\tCNAME\trpz-passthru.\n"
+            "*.safe.example.test.exceptions.rpz.gatekeeper.test.\t300\tIN\tCNAME\trpz-passthru.\n",
+        )
+
+    def test_an_unknown_zone_is_refused(self):
+        with self.assertRaises(KeyError):
+            run.rule_records("other", "example.test")
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_each_check_and_observation_becomes_a_table_row(self):
+        report = run.Report([("Resolver", "Unbound 1.22.0")])
+        report.check("Allowed name is forwarded", "NOERROR", "NOERROR A=198.51.100.30", True)
+        report.check("Blocked name", "NXDOMAIN", "NOERROR", False)
+        report.observe("First SERVFAIL", "1.56 s")
+        text = run.render_transcript("{{summary}}\n{{environment}}\n{{checks}}\n{{observations}}\n", report, "loopback")
+        self.assertEqual(
+            text,
+            "1 of 2 checks passed\n"
+            "| Resolver | Unbound 1.22.0 |\n"
+            "| L1 | Allowed name is forwarded | NOERROR | NOERROR A=198.51.100.30 | PASS |\n"
+            "| L2 | Blocked name | NXDOMAIN | NOERROR | FAIL |\n"
+            "| O1 | First SERVFAIL | 1.56 s |\n",
+        )
+
+    def test_the_scope_and_the_open_items_are_part_of_the_transcript(self):
+        text = run.render_transcript("{{scope}}\n{{awaiting}}\n", run.Report([]), "loopback only")
+        self.assertEqual(text.splitlines()[0], "loopback only")
+        self.assertEqual(text.splitlines()[1], "- " + run.AWAITING_LIVE_LAB[0])
+
+    def test_a_report_passes_only_when_every_check_passes(self):
+        report = run.Report([])
+        report.check("One", "", "", True)
+        self.assertTrue(report.passed)
+        report.check("Two", "", "", False)
+        self.assertFalse(report.passed)
+
+
+class SbindirTests(unittest.TestCase):
+    @staticmethod
+    def programs(directory, names, suffix=".exe"):
+        os.makedirs(directory, exist_ok=True)
+        for name in names:
+            run.write(os.path.join(directory, name + suffix), "")
+
+    def test_the_windows_suffix_is_found_when_it_applies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound",))
+            self.assertEqual(run.Lab.binary(sbin, "unbound", suffixes=(".exe",)), os.path.join(sbin, "unbound.exe"))
+
+    def test_finds_a_directory_whose_resolver_has_the_windows_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound",))
+            self.assertEqual(run.Lab.find_sbindir(candidates=[sbin], suffixes=(".exe",)), sbin)
+
+    def test_a_directory_without_the_resolver_is_not_a_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            self.programs(sbin, ("unbound-control",))
+            with self.assertRaisesRegex(run.LabError, "pass --sbindir"):
+                run.Lab.find_sbindir(candidates=[sbin], suffixes=(".exe",))
+
+    def test_the_directory_of_the_resolver_on_path_comes_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            on_path, other = os.path.join(tmp, "on-path"), os.path.join(tmp, "other")
+            self.programs(on_path, ("unbound",))
+            self.programs(on_path, ("unbound",), "")
+            self.programs(other, ("unbound",))
+            os.chmod(os.path.join(on_path, "unbound"), 0o755)
+            saved = os.environ["PATH"]
+            os.environ["PATH"] = on_path
+            try:
+                found = run.Lab.find_sbindir(candidates=[other], suffixes=(".exe",))
+            finally:
+                os.environ["PATH"] = saved
+            self.assertEqual(found, on_path)
+
+
+class ListenerScopeTests(unittest.TestCase):
+    def test_a_tunnel_listener_is_probed_on_both_loopback_addresses(self):
+        self.assertEqual(run.other_addresses("192.168.137.1"), ("127.0.0.1", "::1"))
+
+    def test_a_loopback_listener_is_probed_on_the_other_loopback_address_only(self):
+        self.assertEqual(run.other_addresses("127.0.0.1"), ("::1",))
+        self.assertEqual(run.other_addresses("::1"), ("127.0.0.1",))
+
+
+@unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
+class WindowsSocketsTests(unittest.TestCase):
+    LISTENING = "192.168.137.1:53"
+
+    def sockets(self, pid, udp_error=None):
+        answers = [
+            Answer("Get-NetTCPConnection -State Listen -OwningProcess %d" % pid, out='[{"LocalAddress":"192.168.137.1","LocalPort":53}]'),
+            Answer("Get-NetUDPEndpoint -OwningProcess %d" % pid, error=udp_error, out='[{"LocalAddress":"192.168.137.1","LocalPort":53}]'),
+        ]
+        with powershell_on_path(answers):
+            return run.windows_sockets(pid)
+
+    def test_listening_tcp_and_udp_endpoints_of_the_process_are_listed(self):
+        self.assertEqual(self.sockets(4242), "TCP 192.168.137.1:53, UDP 192.168.137.1:53")
+
+    def test_a_failed_query_is_not_shown_as_no_sockets(self):
+        found = self.sockets(9999, udp_error="Get-NetUDPEndpoint : Access is denied")
+        self.assertTrue(found.startswith("not listed: "), found)
+        self.assertIn("Access is denied", found)
+
+
+class FailClosedVerdictTests(unittest.TestCase):
+    EXITED = "absent.conf exited with code 1: error: can't bind socket: %s"
+    SILENT = ["no answer: Connection refused"] * 4
+
+    def test_an_exit_over_another_address_does_not_count_as_failing_closed(self):
+        other = self.EXITED % "Address already in use for 127.0.0.1 port 8955"
+        self.assertFalse(run.fails_closed(other, self.SILENT))
+        self.assertFalse(run.fails_closed("unbound stayed up", self.SILENT))
+
+    def test_an_exit_over_the_absent_address_with_no_answer_fails_closed(self):
+        absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
+        self.assertTrue(run.fails_closed(absent, self.SILENT))
+
+    def test_the_exit_without_the_address_that_windows_reports_fails_closed(self):
+        # Unbound 1.26.3 on Windows names neither the address nor the socket.
+        windows = "absent.conf exited with code 1: [1797017581] unbound.exe[8232:0] fatal error: could not open ports"
+        self.assertTrue(run.fails_closed(windows, self.SILENT))
+
+    def test_an_exit_over_something_else_than_the_ports_does_not_count(self):
+        unreadable = "absent.conf exited with code 1: error: Could not open absent.conf: Permission denied"
+        self.assertFalse(run.fails_closed(unreadable, self.SILENT))
+
+    def test_an_answer_on_the_port_fails_closed_even_when_unbound_exited(self):
+        absent = self.EXITED % "Can't assign requested address for 192.0.2.1 port 5303"
+        answered = dnswire.Response(header(0x8180, answers=1) + QUESTION + record(1, 60, ADDRESS))
+        self.assertFalse(run.fails_closed(absent, self.SILENT[:3] + [answered]))
+
+
+class WildcardTests(unittest.TestCase):
+    def test_a_wildcard_listener_on_the_resolver_port_is_a_wildcard_bind(self):
+        self.assertTrue(run.wildcard("TCP *:5302, UDP *:5302", 5302))
+        self.assertTrue(run.wildcard("TCP 0.0.0.0:53, UDP 0.0.0.0:53", 53))
+        self.assertTrue(run.wildcard("TCP [::]:53", 53))
+
+    def test_wildcard_sockets_on_other_ports_do_not_count(self):
+        self.assertFalse(run.wildcard("TCP 127.0.0.1:8953, UDP *:54321, TCP 127.0.0.1:5302", 5302))
+
+    def test_an_unavailable_listing_is_not_taken_as_a_wildcard(self):
+        self.assertFalse(run.wildcard("not listed", 5302))
+        self.assertFalse(run.wildcard("not listed: Get-NetUDPEndpoint : Access is denied", 5302))
+
+
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+class LogReviewTests(unittest.TestCase):
+    START = "[1] unbound[7:0] info: start of service (unbound 1.22.0).\n"
+
+    def review(self, log):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            lab.names = {"example.test."}
+            if log is not None:
+                run.write(lab.path("resolver.log"), log)
+            report = run.Report([])
+            run.log_review(lab, report)
+            return report.checks[0]
+
+    def test_a_missing_log_does_not_pass_as_a_log_without_query_names(self):
+        self.assertFalse(self.review(None).ok)
+
+    def test_a_log_without_the_start_of_service_line_does_not_pass(self):
+        self.assertFalse(self.review("").ok)
+
+    def test_a_log_with_a_query_name_fails(self):
+        check = self.review(self.START + "[1] unbound[7:0] info: 127.0.0.1 example.test. A IN\n")
+        self.assertFalse(check.ok)
+
+    def test_a_started_log_without_query_names_passes(self):
+        self.assertTrue(self.review(self.START).ok)
+
+
+class ResolverPidTests(unittest.TestCase):
+    @staticmethod
+    def sleeper():
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def test_a_pid_file_names_the_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            run.write(lab.path("resolver.pid"), "4242\n")
+            self.assertEqual(lab.resolver_pid(), 4242)
+
+    def test_without_a_pid_file_the_started_process_stands_in_while_it_runs(self):
+        # Unbound 1.26.3 on Windows as a console process left no pid file.
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabSetupTests.lab(tmp)
+            self.assertIsNone(lab.resolver_pid())
+            started = lab.started[lab.resolver_conf] = self.sleeper()
+            try:
+                self.assertEqual(lab.resolver_pid(), started.pid)
+                started.kill()
+                started.wait()
+                self.assertIsNone(lab.resolver_pid())
+            finally:
+                if started.poll() is None:
+                    started.kill()
+
+
+class ShutdownTests(unittest.TestCase):
+    @staticmethod
+    def lab(tmp, *arguments):
+        return run.Lab(run.parse_args(list(arguments) + ["--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_a_daemon_that_keeps_answering_fails_the_lab(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            lab.write_files()
+            lab.start_upstream()
+            # The interpreter fails on "-c <path> status" and stops nothing.
+            control, lab.control = lab.control, sys.executable
+            try:
+                with mock.patch.object(run, "STOP_SECONDS", 1):
+                    report = run.Report([])
+                    run.shut_down(lab, report)
+            finally:
+                lab.control = control
+                lab.stop_all()
+            self.assertEqual([check.name for check in report.checks], ["Lab stops both daemons"])
+            self.assertFalse(report.checks[0].ok)
+            self.assertIn("upstream.conf did not stop", report.checks[0].observed)
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_the_directory_the_lab_created_is_removed_with_its_keys(self):
+        lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN]))
+        workdir = lab.workdir
+        try:
+            lab.write_files()
+            self.assertTrue(os.path.exists(os.path.join(workdir, "unbound_server.key")))
+            lab.remove_workdir()
+            self.assertFalse(os.path.exists(workdir))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    def test_a_directory_the_lab_was_given_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            lab.remove_workdir()
+            self.assertTrue(os.path.isdir(lab.workdir))
+
+    def test_no_directory_is_left_behind_when_the_tools_are_not_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pattern = os.path.join(tempfile.gettempdir(), "gatekeeper-dns-*")
+            before = set(glob.glob(pattern))
+            with self.assertRaisesRegex(run.LabError, "unbound not found"):
+                run.Lab(run.parse_args(["local", "--sbindir", tmp]))
+            self.assertEqual(set(glob.glob(pattern)), before)
+
+
+class ListenAddressTests(unittest.TestCase):
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_a_wildcard_listen_address_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for address in ("0.0.0.0", "::"):
+                with self.subTest(address=address):
+                    options = run.parse_args(["serve", "--sbindir", SBIN, "--listen", address, "--workdir", os.path.join(tmp, "lab")])
+                    with self.assertRaisesRegex(run.LabError, "wildcard"):
+                        run.Lab(options)
+
+
+class LabSetupTests(unittest.TestCase):
+    @staticmethod
+    def lab(tmp):
+        return run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_the_lab_needs_only_the_resolver_and_its_two_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbin = os.path.join(tmp, "sbin")
+            os.mkdir(sbin)
+            for name in run.UNBOUND_PROGRAMS:
+                source = run.Lab.binary(SBIN, name)
+                shutil.copy(source, os.path.join(sbin, os.path.basename(source)))
+            lab = run.Lab(run.parse_args(["local", "--sbindir", sbin, "--workdir", os.path.join(tmp, "lab")]))
+            self.assertEqual(os.path.dirname(lab.control), sbin)
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_without_openssl_the_lab_names_what_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.environ["PATH"]
+            os.environ["PATH"] = ""
+            try:
+                lab = self.lab(tmp)
+                with self.assertRaisesRegex(run.LabError, "openssl is not on PATH"):
+                    lab.create_control_certificates()
+            finally:
+                os.environ["PATH"] = saved
+
+    @unittest.skipUnless(UNBOUND_INSTALLED and OPENSSL_INSTALLED, "unbound or openssl is not installed")
+    def test_a_failing_openssl_step_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp)
+            os.mkdir(lab.path("unbound_server.key"))
+            with self.assertRaisesRegex(run.LabError, "openssl genrsa failed"):
+                lab.create_control_certificates()
+
+    @unittest.skipIf(os.name == "nt", "platform: Windows has no POSIX permission bits")
+    @unittest.skipUnless(UNBOUND_INSTALLED and OPENSSL_INSTALLED, "unbound or openssl is not installed")
+    def test_the_control_keys_are_not_readable_by_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp)
+            lab.create_control_certificates()
+            for name in ("unbound_server.key", "unbound_control.key"):
+                self.assertEqual(os.stat(lab.path(name)).st_mode & 0o007, 0, name)
+
+
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+class LocalRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        options = run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(cls.tmp.name, "lab")])
+        cls.report = run.perform_local(options)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def failed(self):
+        return ["%s %s: expected %s, observed %s" % (c.number, c.name, c.expected, c.observed) for c in self.report.checks if not c.ok]
+
+    def test_starts_from_a_failing_private_resolution_probe(self):
+        first = self.report.checks[0]
+        self.assertEqual((first.number, first.name, first.ok), ("L1", run.FIRST_CHECK, True))
+
+    def test_reaches_the_last_check(self):
+        names = [check.name for check in self.report.checks]
+        self.assertEqual(names[-1], run.LAST_CHECK, "\n".join(names))
+
+    def test_every_check_passes(self):
+        self.assertEqual([], self.failed(), "\n".join(self.failed()))
+
+
+@unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+class ProbeModeTests(unittest.TestCase):
+    def test_probe_passes_against_a_served_lab_and_silence_mode_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+                self.assertTrue(run.perform_probe("127.0.0.1", lab.port).passed)
+                self.assertFalse(run.perform_probe("127.0.0.1", lab.port, silence=True).passed)
+            finally:
+                lab.stop_all()
+
+
+if __name__ == "__main__":
+    unittest.main()

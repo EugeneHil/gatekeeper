@@ -21,10 +21,11 @@ repos:
         args: [--branch, main, --branch, develop]
   - repo: local
     hooks:
+      # language python gives the hook its own interpreter, so no python has to be on PATH
       - id: protect-push
         name: Reject protected branch destinations
         entry: python tooling/github/check_push.py
-        language: system
+        language: python
         stages: [pre-push]
         always_run: true
         pass_filenames: false

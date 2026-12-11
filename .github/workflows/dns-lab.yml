@@ -1,0 +1,72 @@
+name: DNS lab
+on:
+  pull_request:
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+  push:
+    branches: [develop]
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Lab tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Unbound on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unbound
+          # The package confines /usr/sbin/unbound with AppArmor, which cannot read a lab directory under /tmp.
+          # A copy at another path is not confined.
+          sudo apparmor_status 2>/dev/null | grep -i -A2 unbound || echo "no unbound profile in apparmor_status"
+          sudo mkdir -p /opt/unbound-lab
+          sudo cp /usr/sbin/unbound /usr/sbin/unbound-control /usr/sbin/unbound-checkconf /opt/unbound-lab/
+          echo "/opt/unbound-lab" >> "$GITHUB_PATH"
+          unbound -V
+      - name: Install Unbound on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $setup = Join-Path $env:RUNNER_TEMP "unbound_setup_1.26.3.exe"
+          Invoke-WebRequest -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe" -OutFile $setup
+          # The log of this step is the record of the installer signature.
+          $signature = Get-AuthenticodeSignature $setup
+          Write-Host "installer signature: $($signature.Status) ($($signature.StatusMessage))"
+          Write-Host "signer: $($signature.SignerCertificate.Subject)"
+          # The installer carries no Authenticode signature, so its integrity rests on what NLnetLabs publishes beside it.
+          $content = (Invoke-WebRequest -UseBasicParsing -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe.sha256").Content
+          if ($content -is [byte[]]) { $content = [Text.Encoding]::ASCII.GetString($content) }
+          $published = ($content.Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sha256 published: $published"
+          Write-Host "sha256 installer: $actual"
+          if ($published -ne $actual) { exit 1 }
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          Get-ChildItem "C:\Program Files\Unbound" -Name
+          & "C:\Program Files\Unbound\unbound.exe" -V
+      - name: Run the lab tests
+        shell: bash
+        run: |
+          python --version
+          openssl version
+          python tests/integration/dns/run_tests.py
+      - name: Run the lab once more and print its transcript
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) scope="GitHub Actions runner windows-latest, Windows Server 2025. Unbound 1.26.3 from the official installer, as a console process and not as a service. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+            Linux) scope="GitHub Actions runner ubuntu-latest. Unbound from the Ubuntu package, a copy outside its AppArmor profile. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+          esac
+          transcript="$RUNNER_TEMP/transcript.md"
+          python tests/integration/dns/run.py local --scope "$scope" --transcript "$transcript"
+          echo "TRANSCRIPT BEGIN"
+          cat "$transcript"
+          echo "TRANSCRIPT END"
