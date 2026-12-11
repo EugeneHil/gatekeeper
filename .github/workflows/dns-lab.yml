@@ -42,7 +42,9 @@ jobs:
           Write-Host "installer signature: $($signature.Status) ($($signature.StatusMessage))"
           Write-Host "signer: $($signature.SignerCertificate.Subject)"
           # The installer carries no Authenticode signature, so its integrity rests on what NLnetLabs publishes beside it.
-          $published = (Invoke-WebRequest -UseBasicParsing -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe.sha256").Content.Trim().Split(" ")[0].ToLower()
+          $content = (Invoke-WebRequest -UseBasicParsing -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe.sha256").Content
+          if ($content -is [byte[]]) { $content = [Text.Encoding]::ASCII.GetString($content) }
+          $published = ($content.Trim() -split '\s+')[0].ToLower()
           $actual = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           Write-Host "sha256 published: $published"
           Write-Host "sha256 installer: $actual"
