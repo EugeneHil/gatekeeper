@@ -73,6 +73,11 @@ TEST_F(FsUtilTest, ReportsErrorWhenParentPathIsAFile) {
 }
 
 TEST_F(FsUtilTest, KeepsTargetContentWhenDirectoryRejectsWrites) {
+#ifdef _WIN32
+  // Windows enforces write access through ACLs and ignores the directory write
+  // bit, so the failure this test induces on POSIX cannot be produced here.
+  GTEST_SKIP() << "the POSIX read-only directory trick does not fail on Windows";
+#endif
   const fs::path target = root / "out.rpz";
   std::error_code ec;
   write_file_atomic(target, "keep-me", ec);
