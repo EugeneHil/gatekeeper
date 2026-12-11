@@ -13,6 +13,7 @@ Standard library only. Nothing here changes the DNS settings of the host.
 """
 
 import argparse
+import ipaddress
 import os
 import platform
 import re
@@ -301,6 +302,8 @@ class Lab(Target):
 
     def __init__(self, options):
         Target.__init__(self, options.listen, options.port, options.timeout)
+        if ipaddress.ip_address(options.listen).is_unspecified:
+            raise LabError("%s is a wildcard address; --listen takes one address of this host" % options.listen)
         self.o = options
         self.owns_workdir = not options.workdir
         self.workdir = options.workdir or tempfile.mkdtemp(prefix="gatekeeper-dns-")

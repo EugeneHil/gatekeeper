@@ -1,5 +1,6 @@
 """Unit tests for the DNS lab fixture. The end-to-end tests need Unbound installed."""
 
+import glob
 import os
 import shutil
 import struct
@@ -250,6 +251,17 @@ class LogReviewTests(unittest.TestCase):
 
     def test_a_started_log_without_query_names_passes(self):
         self.assertTrue(self.review(self.START).ok)
+
+
+class ListenAddressTests(unittest.TestCase):
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_a_wildcard_listen_address_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for address in ("0.0.0.0", "::"):
+                with self.subTest(address=address):
+                    options = run.parse_args(["serve", "--sbindir", SBIN, "--listen", address, "--workdir", os.path.join(tmp, "lab")])
+                    with self.assertRaisesRegex(run.LabError, "wildcard"):
+                        run.Lab(options)
 
 
 class LabSetupTests(unittest.TestCase):
