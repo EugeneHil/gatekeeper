@@ -1,11 +1,14 @@
 #include "process.hpp"
 
 #include <array>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -32,30 +35,6 @@ std::string spawn_failure(const std::string& program, const std::string& reason)
 
 #ifdef _WIN32
 
-namespace {
-
-// One reader thread per output pipe: a blocking ReadFile to end of file has
-// none of the PeekNamedPipe races, and both streams drain concurrently.
-struct PipeReader {
-  HANDLE file;
-  std::string into;
-};
-
-DWORD WINAPI read_pipe(LPVOID parameter) {
-  auto* reader = static_cast<PipeReader*>(parameter);
-  char buffer[4096];
-  DWORD read = 0;
-  for (;;) {
-    if (!ReadFile(reader->file, buffer, sizeof(buffer), &read, nullptr) || read == 0) {
-      break;
-    }
-    reader->into.append(buffer, read);
-  }
-  return 0;
-}
-
-}  // namespace
-
 // Quotes one argument for a CreateProcess command line when it holds spaces.
 std::string quoted(const std::string& argument) {
   if (argument.find(' ') == std::string::npos) {
@@ -64,122 +43,39 @@ std::string quoted(const std::string& argument) {
   return "\"" + argument + "\"";
 }
 
-#endif  // _WIN32
-
-}  // namespace
-
-std::string current_executable_path() {
-#ifdef _WIN32
-  char path[MAX_PATH];
-  const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
-  return length > 0 && length < MAX_PATH ? std::string(path) : std::string();
-#elif defined(__APPLE__)
-  std::uint32_t size = 0;
-  _NSGetExecutablePath(nullptr, &size);
-  std::string path(size, '\0');
-  if (_NSGetExecutablePath(path.data(), &size) != 0) {
-    return {};
-  }
-  path.resize(std::strlen(path.c_str()));
-  return path;
-#elif defined(__linux__)
-  char buffer[4096];
-  const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
-  return length > 0 ? std::string(buffer, static_cast<std::size_t>(length)) : std::string();
-#else
-  return std::string();
-#endif
+// A unique path in the temporary directory, for one child's output.
+std::string temp_file_path(const std::string& tag) {
+  char directory[MAX_PATH];
+  const DWORD length = GetTempPathA(MAX_PATH, directory);
+  const auto ticks =
+      static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
+  static std::atomic<unsigned long long> counter{0};
+  return length > 0 && length < MAX_PATH
+             ? std::string(directory) + "gatekeeper-" + tag + "-" + std::to_string(ticks) + "-" +
+                   std::to_string(counter.fetch_add(1)) + ".tmp"
+             : std::string();
 }
 
-#ifdef _WIN32
-
-CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
-                                    std::chrono::milliseconds timeout) {
-  if (arguments.empty()) {
-    return {-1, "no program given"};
+std::string read_file(const std::string& path) {
+  HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return std::string();
   }
-  std::string command_line;
-  for (const std::string& argument : arguments) {
-    if (!command_line.empty()) {
-      command_line += ' ';
+  std::string content;
+  char buffer[4096];
+  DWORD read = 0;
+  for (;;) {
+    if (!ReadFile(file, buffer, sizeof(buffer), &read, nullptr) || read == 0) {
+      break;
     }
-    command_line += quoted(argument);
+    content.append(buffer, read);
   }
-
-  SECURITY_ATTRIBUTES inherit;
-  inherit.nLength = sizeof(inherit);
-  inherit.bInheritHandle = TRUE;
-  inherit.lpSecurityDescriptor = nullptr;
-  HANDLE stdout_read = nullptr;
-  HANDLE stdout_write = nullptr;
-  HANDLE stderr_read = nullptr;
-  HANDLE stderr_write = nullptr;
-  if (!CreatePipe(&stdout_read, &stdout_write, &inherit, 0) ||
-      !CreatePipe(&stderr_read, &stderr_write, &inherit, 0)) {
-    return {-1, spawn_failure(arguments.front(), "CreatePipe failed")};
-  }
-  // The parent's ends must not leak into the child.
-  SetHandleInformation(stdout_write, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(stderr_write, HANDLE_FLAG_INHERIT, 0);
-
-  STARTUPINFOA start;
-  ZeroMemory(&start, sizeof(start));
-  start.cb = sizeof(start);
-  start.dwFlags = STARTF_USESTDHANDLES;
-  start.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  start.hStdOutput = stdout_write;
-  start.hStdError = stderr_write;
-  PROCESS_INFORMATION process;
-  ZeroMemory(&process, sizeof(process));
-  const BOOL created = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, TRUE,
-                                      CREATE_NO_WINDOW, nullptr, nullptr, &start, &process);
-  CloseHandle(stdout_write);
-  CloseHandle(stderr_write);
-  if (!created) {
-    CloseHandle(stdout_read);
-    CloseHandle(stderr_read);
-    return {-1, spawn_failure(arguments.front(),
-                              "CreateProcess failed (" + std::to_string(GetLastError()) + ")")};
-  }
-
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-  PipeReader stdout_reader{stdout_read, ""};
-  PipeReader stderr_reader{stderr_read, ""};
-  HANDLE readers[2] = {nullptr, nullptr};
-  readers[0] = CreateThread(nullptr, 0, read_pipe, &stdout_reader, 0, nullptr);
-  readers[1] = CreateThread(nullptr, 0, read_pipe, &stderr_reader, 0, nullptr);
-  CommandResult done;
-
-  const DWORD wait_result = WaitForSingleObject(
-      process.hProcess,
-      static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count()));
-  if (wait_result == WAIT_TIMEOUT) {
-    TerminateProcess(process.hProcess, 1);
-    done.output += "\ncommand killed at the timeout";
-  }
-  // End of file on both pipes follows the process exit; the readers finish.
-  WaitForMultipleObjects(2, readers, TRUE, 10000);
-  CloseHandle(readers[0]);
-  CloseHandle(readers[1]);
-
-  DWORD exit_code = 1;
-  GetExitCodeProcess(process.hProcess, &exit_code);
-  done.exit_code = static_cast<int>(exit_code);
-  CloseHandle(stdout_read);
-  CloseHandle(stderr_read);
-  CloseHandle(process.hProcess);
-  CloseHandle(process.hThread);
-  done.output += stdout_reader.into;
-  if (!stdout_reader.into.empty() && !stderr_reader.into.empty()) {
-    done.output += "\n";
-  }
-  done.output += stderr_reader.into;
-  return done;
+  CloseHandle(file);
+  return content;
 }
 
 #else  // POSIX
-
-namespace {
 
 constexpr int kWriteEnd = 1;
 
@@ -204,9 +100,10 @@ void exec_child(const std::vector<char*>& argv, const std::array<int, 2>& stdout
   std::fprintf(stderr, "exec failed: %s\n", std::strerror(errno));
 }
 
-// Reads both pipes until end of file, appending what arrives to |out|, with one
-// poll loop for the still-open descriptors. Returns false when the deadline
-// passed first; the descriptors that stayed open are closed by the caller.
+// Reads both pipes until end of file, appending what arrives to |out|, with
+// one poll loop for the still-open descriptors. Returns false when the
+// deadline passed first; the descriptors that stayed open are closed by the
+// caller.
 bool drain_pipes(std::array<int, 2>& fds, std::string& out,
                  std::chrono::steady_clock::time_point deadline) {
   std::array<char, 4096> buffer;
@@ -230,7 +127,7 @@ bool drain_pipes(std::array<int, 2>& fds, std::string& out,
       continue;
     }
     for (const pollfd& entry : watched) {
-      if ((static_cast<unsigned>(entry.revents) & static_cast<unsigned>(POLLIN | POLLHUP)) == 0) {
+      if ((static_cast<unsigned>(entry.revents) & static_cast<unsigned>(POLLIN | POLLHUP)) == 0U) {
         continue;
       }
       const ssize_t bytes = ::read(entry.fd, buffer.data(), buffer.size());
@@ -269,7 +166,164 @@ int collect_child(pid_t child, bool timed_out, std::string& out) {
   return -1;
 }
 
+#endif  // _WIN32
+
 }  // namespace
+
+std::string current_executable_path() {
+#ifdef _WIN32
+  char path[MAX_PATH];
+  const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
+  return length > 0 && length < MAX_PATH ? std::string(path) : std::string();
+#elif defined(__APPLE__)
+  std::uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::string path(size, '\0');
+  if (_NSGetExecutablePath(path.data(), &size) != 0) {
+    return {};
+  }
+  path.resize(std::strlen(path.c_str()));
+  return path;
+#elif defined(__linux__)
+  char buffer[4096];
+  const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+  return length > 0 ? std::string(buffer, static_cast<std::size_t>(length)) : std::string();
+#else
+  return {};
+#endif
+}
+
+#ifdef _WIN32
+
+CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
+                                    std::chrono::milliseconds timeout) {
+  if (arguments.empty()) {
+    return {-1, "no program given"};
+  }
+  std::string command_line;
+  for (const std::string& argument : arguments) {
+    if (!command_line.empty()) {
+      command_line += ' ';
+    }
+    command_line += quoted(argument);
+  }
+  const std::string stdout_path = temp_file_path("stdout");
+  const std::string stderr_path = temp_file_path("stderr");
+  if (stdout_path.empty() || stderr_path.empty()) {
+    return {-1, spawn_failure(arguments.front(), "GetTempPath failed")};
+  }
+
+  SECURITY_ATTRIBUTES inherit;
+  inherit.nLength = sizeof(inherit);
+  inherit.bInheritHandle = TRUE;
+  inherit.lpSecurityDescriptor = nullptr;
+  // The child writes into temporary files: a pipe capture has to fight handle
+  // inheritance and closing races, files only have to outlive the child.
+  HANDLE stdout_file = CreateFileA(stdout_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  HANDLE stderr_file = CreateFileA(stderr_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  if (stdout_file == INVALID_HANDLE_VALUE || stderr_file == INVALID_HANDLE_VALUE) {
+    if (stdout_file != INVALID_HANDLE_VALUE) {
+      CloseHandle(stdout_file);
+    }
+    if (stderr_file != INVALID_HANDLE_VALUE) {
+      CloseHandle(stderr_file);
+    }
+    return {-1, spawn_failure(arguments.front(), "cannot create the output files")};
+  }
+
+  STARTUPINFOA start;
+  ZeroMemory(&start, sizeof(start));
+  start.cb = sizeof(start);
+  start.dwFlags = STARTF_USESTDHANDLES;
+  start.hStdInput = nullptr;
+  start.hStdOutput = stdout_file;
+  start.hStdError = stderr_file;
+  PROCESS_INFORMATION process;
+  ZeroMemory(&process, sizeof(process));
+  const BOOL created = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, TRUE,
+                                      CREATE_NO_WINDOW, nullptr, nullptr, &start, &process);
+  CloseHandle(stdout_file);
+  CloseHandle(stderr_file);
+  if (!created) {
+    DeleteFileA(stdout_path.c_str());
+    DeleteFileA(stderr_path.c_str());
+    return {-1, spawn_failure(arguments.front(),
+                              "CreateProcess failed (" + std::to_string(GetLastError()) + ")")};
+  }
+
+  const DWORD wait_result = WaitForSingleObject(
+      process.hProcess,
+      static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count()));
+  if (wait_result == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 1);
+  }
+
+  CommandResult done;
+  DWORD exit_code = 1;
+  GetExitCodeProcess(process.hProcess, &exit_code);
+  done.exit_code = static_cast<int>(exit_code);
+  done.output = read_file(stdout_path);
+  const std::string errors = read_file(stderr_path);
+  if (!errors.empty()) {
+    if (!done.output.empty()) {
+      done.output += "\n";
+    }
+    done.output += errors;
+  }
+  if (wait_result == WAIT_TIMEOUT) {
+    done.output += "\ncommand killed at the timeout";
+  }
+  CloseHandle(process.hProcess);
+  CloseHandle(process.hThread);
+  DeleteFileA(stdout_path.c_str());
+  DeleteFileA(stderr_path.c_str());
+  return done;
+}
+
+SubprocessLauncher::~SubprocessLauncher() {
+  if (process_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(process_));
+  }
+  if (thread_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(thread_));
+  }
+}
+
+bool SubprocessLauncher::launch(const std::vector<std::string>& arguments) {
+  if (arguments.empty()) {
+    return false;
+  }
+  if (process_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(process_));
+    CloseHandle(static_cast<HANDLE>(thread_));
+    process_ = nullptr;
+    thread_ = nullptr;
+  }
+  std::string command_line;
+  for (const std::string& argument : arguments) {
+    if (!command_line.empty()) {
+      command_line += ' ';
+    }
+    command_line += quoted(argument);
+  }
+  STARTUPINFOA start;
+  ZeroMemory(&start, sizeof(start));
+  start.cb = sizeof(start);
+  PROCESS_INFORMATION process;
+  ZeroMemory(&process, sizeof(process));
+  const BOOL created = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                                      nullptr, nullptr, &start, &process);
+  if (!created) {
+    return false;
+  }
+  process_ = process.hProcess;
+  thread_ = process.hThread;
+  return true;
+}
+
+#else  // POSIX
 
 CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
                                     std::chrono::milliseconds timeout) {
@@ -313,54 +367,7 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
   return done;
 }
 
-#endif  // _WIN32
-
-SubprocessLauncher::~SubprocessLauncher() {
-#ifdef _WIN32
-  if (process_ != nullptr) {
-    CloseHandle(static_cast<HANDLE>(process_));
-  }
-  if (thread_ != nullptr) {
-    CloseHandle(static_cast<HANDLE>(thread_));
-  }
-#endif
-}
-
-#ifdef _WIN32
-
-bool SubprocessLauncher::launch(const std::vector<std::string>& arguments) {
-  if (arguments.empty()) {
-    return false;
-  }
-  if (process_ != nullptr) {
-    CloseHandle(static_cast<HANDLE>(process_));
-    CloseHandle(static_cast<HANDLE>(thread_));
-    process_ = nullptr;
-    thread_ = nullptr;
-  }
-  std::string command_line;
-  for (const std::string& argument : arguments) {
-    if (!command_line.empty()) {
-      command_line += ' ';
-    }
-    command_line += quoted(argument);
-  }
-  STARTUPINFOA start;
-  ZeroMemory(&start, sizeof(start));
-  start.cb = sizeof(start);
-  PROCESS_INFORMATION process;
-  ZeroMemory(&process, sizeof(process));
-  const BOOL created = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
-                                      nullptr, nullptr, &start, &process);
-  if (!created) {
-    return false;
-  }
-  process_ = process.hProcess;
-  thread_ = process.hThread;
-  return true;
-}
-
-#else  // POSIX
+SubprocessLauncher::~SubprocessLauncher() = default;
 
 bool SubprocessLauncher::launch(const std::vector<std::string>& arguments) {
   if (arguments.empty()) {
