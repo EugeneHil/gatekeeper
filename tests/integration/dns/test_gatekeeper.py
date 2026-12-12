@@ -10,8 +10,10 @@ GATEKEEPER_BIN and Unbound installed.
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 import dnswire
@@ -143,23 +145,36 @@ class GatekeeperActivationTests(unittest.TestCase):
     def lab(self, tmp):
         return run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
 
+    def read_output(self, path):
+        # The CLI's own children inherit the output file handles; the last of
+        # them can outlive the CLI for a while, so reading waits for them.
+        for attempt in range(70):
+            try:
+                with open(path, encoding="utf-8") as source:
+                    return source.read()
+            except PermissionError:
+                time.sleep(1)
+        return ""
+
     def run_cli(self, *arguments):
         # Output goes to files, not pipes: the CLI spawns children that would
         # otherwise inherit the pipe handles and keep communicate() alive after
         # a kill on Windows.
-        with tempfile.TemporaryDirectory() as output_dir:
-            stdout_path = os.path.join(output_dir, "stdout.txt")
-            stderr_path = os.path.join(output_dir, "stderr.txt")
+        output_dir = tempfile.mkdtemp(prefix="gatekeeper-cli-")
+        stdout_path = os.path.join(output_dir, "stdout.txt")
+        stderr_path = os.path.join(output_dir, "stderr.txt")
+        try:
             done = subprocess.run(
                 [BIN] + list(arguments),
                 stdout=open(stdout_path, "w", encoding="utf-8"),
                 stderr=open(stderr_path, "w", encoding="utf-8"),
                 timeout=120,
             )
-            with open(stdout_path, encoding="utf-8") as out, open(stderr_path, encoding="utf-8") as err:
-                done.stdout = out.read()
-                done.stderr = err.read()
+            done.stdout = self.read_output(stdout_path)
+            done.stderr = self.read_output(stderr_path)
             return done
+        finally:
+            shutil.rmtree(output_dir, ignore_errors=True)
 
     def write_json(self, path, document):
         with open(path, "w", encoding="utf-8") as target:
