@@ -21,6 +21,15 @@
 namespace gatekeeper {
 namespace {
 
+#ifdef _WIN32
+using SocketFd = SOCKET;
+constexpr SocketFd kInvalidFd = INVALID_SOCKET;
+void close_fd(SocketFd fd) { closesocket(fd); }
+#else
+using SocketFd = int;
+void close_fd(SocketFd fd) { close(fd); }
+#endif
+
 constexpr std::uint16_t kFlagRecursionDesired = 0x0100;
 constexpr std::uint16_t kFlagResponse = 0x8000;
 constexpr std::uint16_t kTypeA = 1;
@@ -143,7 +152,7 @@ void startup_sockets() {
 #endif
 }
 
-void set_socket_timeout(int fd, std::chrono::milliseconds timeout) {
+void set_socket_timeout(SocketFd fd, std::chrono::milliseconds timeout) {
 #ifdef _WIN32
   const DWORD milliseconds = static_cast<DWORD>(timeout.count());
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds),
@@ -243,11 +252,7 @@ DnsAnswer UdpTcpProbe::query_a(const std::string& host, std::uint16_t port, cons
   address.sin_family = AF_INET;
   address.sin_port = htons(port);
   if (inet_pton(AF_INET, host.c_str(), &address.sin_addr) != 1) {
-#ifdef _WIN32
-    closesocket(fd);
-#else
-    close(fd);
-#endif
+    close_fd(fd);
     return result;
   }
   set_socket_timeout(fd, timeout);
@@ -270,11 +275,7 @@ DnsAnswer UdpTcpProbe::query_a(const std::string& host, std::uint16_t port, cons
       result = receive_answer(fd, id, deadline, false);
     }
   }
-#ifdef _WIN32
-  closesocket(fd);
-#else
-  close(fd);
-#endif
+  close_fd(fd);
   return result;
 }
 
