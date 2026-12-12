@@ -32,6 +32,30 @@ std::string spawn_failure(const std::string& program, const std::string& reason)
 
 #ifdef _WIN32
 
+namespace {
+
+// One reader thread per output pipe: a blocking ReadFile to end of file has
+// none of the PeekNamedPipe races, and both streams drain concurrently.
+struct PipeReader {
+  HANDLE file;
+  std::string into;
+};
+
+DWORD WINAPI read_pipe(LPVOID parameter) {
+  auto* reader = static_cast<PipeReader*>(parameter);
+  char buffer[4096];
+  DWORD read = 0;
+  for (;;) {
+    if (!ReadFile(reader->file, buffer, sizeof(buffer), &read, nullptr) || read == 0) {
+      break;
+    }
+    reader->into.append(buffer, read);
+  }
+  return 0;
+}
+
+}  // namespace
+
 // Quotes one argument for a CreateProcess command line when it holds spaces.
 std::string quoted(const std::string& argument) {
   if (argument.find(' ') == std::string::npos) {
@@ -119,42 +143,25 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
   }
 
   const auto deadline = std::chrono::steady_clock::now() + timeout;
+  PipeReader stdout_reader{stdout_read, ""};
+  PipeReader stderr_reader{stderr_read, ""};
+  HANDLE readers[2] = {nullptr, nullptr};
+  readers[0] = CreateThread(nullptr, 0, read_pipe, &stdout_reader, 0, nullptr);
+  readers[1] = CreateThread(nullptr, 0, read_pipe, &stderr_reader, 0, nullptr);
   CommandResult done;
-  HANDLE handles[2] = {stdout_read, stderr_read};
-  bool stdout_open = true;
-  bool stderr_open = true;
-  char buffer[4096];
-  while ((stdout_open || stderr_open)) {
-    for (HANDLE handle : handles) {
-      bool& open = handle == stdout_read ? stdout_open : stderr_open;
-      DWORD available = 0;
-      if (!open || !PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) {
-        open = false;
-        continue;
-      }
-      while (available > 0) {
-        DWORD read = 0;
-        if (!ReadFile(handle, buffer, sizeof(buffer), &read, nullptr) || read == 0) {
-          open = false;
-          break;
-        }
-        done.output.append(buffer, read);
-        available -= read;
-      }
-    }
-    if ((!stdout_open && !stderr_open)) {
-      break;
-    }
-    if (std::chrono::steady_clock::now() >= deadline) {
-      TerminateProcess(process.hProcess, 1);
-      done.output += "\ncommand killed at the timeout";
-      stdout_open = stderr_open = false;
-      break;
-    }
-    Sleep(10);
-  }
 
-  WaitForSingleObject(process.hProcess, 5000);
+  const DWORD wait_result = WaitForSingleObject(
+      process.hProcess,
+      static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count()));
+  if (wait_result == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 1);
+    done.output += "\ncommand killed at the timeout";
+  }
+  // End of file on both pipes follows the process exit; the readers finish.
+  WaitForMultipleObjects(2, readers, TRUE, 10000);
+  CloseHandle(readers[0]);
+  CloseHandle(readers[1]);
+
   DWORD exit_code = 1;
   GetExitCodeProcess(process.hProcess, &exit_code);
   done.exit_code = static_cast<int>(exit_code);
@@ -162,6 +169,11 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
   CloseHandle(stderr_read);
   CloseHandle(process.hProcess);
   CloseHandle(process.hThread);
+  done.output += stdout_reader.into;
+  if (!stdout_reader.into.empty() && !stderr_reader.into.empty()) {
+    done.output += "\n";
+  }
+  done.output += stderr_reader.into;
   return done;
 }
 
