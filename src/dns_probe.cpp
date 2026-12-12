@@ -167,8 +167,8 @@ void set_socket_timeout(SocketFd fd, std::chrono::milliseconds timeout) {
 
 // The loopback of one wait: receive until the deadline passes, keeping only
 // messages that parse to this query's id.
-DnsAnswer receive_answer(int fd, std::uint16_t id, std::chrono::steady_clock::time_point deadline,
-                         bool tcp) {
+DnsAnswer receive_answer(SocketFd fd, std::uint16_t id,
+                         std::chrono::steady_clock::time_point deadline, bool tcp) {
   std::string received;
   while (std::chrono::steady_clock::now() < deadline) {
     if (tcp) {
@@ -243,8 +243,9 @@ DnsAnswer UdpTcpProbe::query_a(const std::string& host, std::uint16_t port, cons
   const std::string wire = build_a_query(id, name);
 
   startup_sockets();
-  const int fd = socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, tcp ? IPPROTO_TCP : IPPROTO_UDP);
-  if (fd < 0) {
+  const SocketFd fd =
+      socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, tcp ? IPPROTO_TCP : IPPROTO_UDP);
+  if (fd == static_cast<SocketFd>(-1)) {
     return result;
   }
   sockaddr_in address;
