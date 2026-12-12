@@ -12,6 +12,7 @@ include(Warnings)
 include(Dependencies)
 
 set(GATEKEEPER_SOURCES
+    src/conf_template.cpp
     src/fs_util.cpp
     src/policy.cpp
     src/policy_store.cpp
