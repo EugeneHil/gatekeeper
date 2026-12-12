@@ -47,6 +47,8 @@ Progress 2026-12-12, continued: the audit trail exists ([`src/audit_log`](../../
 - [ ] Test peer isolation, unknown peers, expired mappings and forged source addresses before implementing per-peer policies. Use unique tunnel addresses bound to WireGuard peers. Start with one opt-in profile.
 - [ ] Add aggregate allow, deny and error counters. Test that raw queries, credentials and client addresses stay out of default logs. Keep administration on the management VPN with authenticated TLS.
 - [ ] Record reconnect, sleep, Wi-Fi to cellular, resolver outage, encrypted DNS bypass and rollback results in docs/runbooks/pilot.md. Restore the original profile and confirm connectivity. Document observed limits before expanding enrollment.
+
+Runbooks 2026-12-12: [docs/runbooks/pilot.md](../../runbooks/pilot.md) holds the rehearsal (preconditions, install, first run, per-client verification, rollback, uninstall) with the host steps marked for the owner, and [docs/runbooks/release.md](../../runbooks/release.md) holds the versioning scheme and the release checklist for the develop-to-main PR. The results sections fill in during the rehearsal; the deploy workflow stays unwritten until the ADR 0001 host rows are verified.
 - [ ] Review the pilot. Decide whether category lists, a management panel or an explicit web proxy is justified by observed needs.
 
 ## GK-5 · Release safely
