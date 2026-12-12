@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -298,6 +299,85 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
   }
   done.exit_code = collect_child(child, !drained, done.output);
   return done;
+}
+
+#endif  // _WIN32
+
+SubprocessLauncher::~SubprocessLauncher() {
+#ifdef _WIN32
+  if (process_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(process_));
+  }
+  if (thread_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(thread_));
+  }
+#endif
+}
+
+#ifdef _WIN32
+
+bool SubprocessLauncher::launch(const std::vector<std::string>& arguments) {
+  if (arguments.empty()) {
+    return false;
+  }
+  if (process_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(process_));
+    CloseHandle(static_cast<HANDLE>(thread_));
+    process_ = nullptr;
+    thread_ = nullptr;
+  }
+  std::string command_line;
+  for (const std::string& argument : arguments) {
+    if (!command_line.empty()) {
+      command_line += ' ';
+    }
+    command_line += quoted(argument);
+  }
+  STARTUPINFOA start;
+  ZeroMemory(&start, sizeof(start));
+  start.cb = sizeof(start);
+  PROCESS_INFORMATION process;
+  ZeroMemory(&process, sizeof(process));
+  const BOOL created = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                                      nullptr, nullptr, &start, &process);
+  if (!created) {
+    return false;
+  }
+  process_ = process.hProcess;
+  thread_ = process.hThread;
+  return true;
+}
+
+#else  // POSIX
+
+bool SubprocessLauncher::launch(const std::vector<std::string>& arguments) {
+  if (arguments.empty()) {
+    return false;
+  }
+  std::vector<char*> argv;
+  argv.reserve(arguments.size() + 1);
+  for (const std::string& argument : arguments) {
+    argv.push_back(const_cast<char*>(argument.c_str()));
+  }
+  argv.push_back(nullptr);
+  const pid_t child = fork();
+  if (child < 0) {
+    return false;
+  }
+  if (child == 0) {
+    execvp(argv[0], argv.data());
+    _exit(127);
+  }
+  // The direct child of a daemonizing program exits at once; one waiting
+  // thread per launch keeps it from becoming a zombie.
+  std::thread(static_cast<void (*)(pid_t)>([](pid_t pid) {
+                int status = 0;
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+                }
+              }),
+              child)
+      .detach();
+  return true;
 }
 
 #endif  // _WIN32

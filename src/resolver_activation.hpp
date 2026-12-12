@@ -22,6 +22,7 @@ bool checkconf_accepted(int exit_code, const std::string& output);
 // Where an activation stopped. The steps run in the order of ADR 0002:
 // validate the candidate, rename it into place, reload, confirm in force.
 enum class ActivationStep : std::uint8_t {
+  kStart,  // the resolver had to be brought back first
   kValidate,
   kRename,
   kReload,
@@ -43,6 +44,7 @@ struct ActivationOutcome {
 // Everything an activation touches. Paths come from the service configuration;
 // see config.example.json.
 struct ActivatorOptions {
+  std::string unbound;             // the resolver program, for starts and restarts
   std::string checkconf;           // unbound-checkconf program
   std::string control;             // unbound-control program
   std::string resolver_conf;       // the config the running daemon reads (-c)
