@@ -20,9 +20,9 @@ struct CounterRow {
 };
 
 struct PolicyRow {
-  std::int64_t version = 0;   // 0 when there is none
+  std::int64_t version = 0;  // 0 when there is none
   std::string json;
-  std::string activated_at;   // UTC timestamp, empty when never activated
+  std::string activated_at;  // UTC timestamp, empty when never activated
 };
 
 // The SQLite-backed persistence: forward-only migrations, versioned policies,

@@ -65,7 +65,8 @@ TEST(StoreTest, SavePolicyInsertsTheNextVersionAndActivatesItAlone) {
   ASSERT_TRUE(db->migrate(error)) << error;
 
   ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
-  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})", error))
+  ASSERT_TRUE(db->save_policy(
+      R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})", error))
       << error;
 
   const PolicyRow latest = db->latest_policy(error);

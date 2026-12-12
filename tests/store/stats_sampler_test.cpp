@@ -10,6 +10,7 @@ using gatekeeper::StatsSampler;
 
 namespace {
 
+// The naming 1.22.0 on macOS reported (ADR 0006), with the total prefix.
 const char* kModernStats =
     "thread0.num.queries=10\n"
     "total.num.queries=10\n"
@@ -18,8 +19,8 @@ const char* kModernStats =
     "total.num.answer.rcode.NOERROR=6\n"
     "total.num.answer.rcode.SERVFAIL=1\n"
     "total.num.answer.rcode.NXDOMAIN=3\n"
-    "total.num.query.rpz.nxdomain=3\n"
-    "total.num.query.rpz.drop=0\n";
+    "total.num.rpz.action.rpz-nxdomain=3\n"
+    "total.num.rpz.action.rpz-passthru=6\n";
 
 const char* kLegacyStats =
     "thread0.num.queries=4\n"
@@ -48,9 +49,9 @@ TEST(StatsSamplerTest, ReadsDenyFromTheRpzActionCountersOfAModernResolver) {
 TEST(StatsSamplerTest, CountersAreCumulativeDeltasBetweenAbsorbs) {
   StatsSampler sampler;
   (void)sampler.absorb(kModernStats);
-  const std::map<CounterAction, std::int64_t> delta =
-      sampler.absorb("total.num.queries=12\ntotal.num.query.rpz.nxdomain=5\n"
-                     "total.num.answer.rcode.SERVFAIL=1\n");
+  const std::map<CounterAction, std::int64_t> delta = sampler.absorb(
+      "total.num.queries=12\ntotal.num.query.rpz.nxdomain=5\n"
+      "total.num.answer.rcode.SERVFAIL=1\n");
   EXPECT_EQ(delta.at(CounterAction::kDeny), 2);   // 5 - 3
   EXPECT_EQ(delta.at(CounterAction::kError), 0);  // 1 - 1
   EXPECT_EQ(delta.at(CounterAction::kAllow), 0);  // 12 - 10 - 2 - 0
@@ -78,9 +79,9 @@ TEST(StatsSamplerTest, TheFirstAbsorbProducesNoDelta) {
 
 TEST(StatsSamplerTest, MalformedLinesAreSkippedWithoutAnError) {
   StatsSampler sampler;
-  const std::map<CounterAction, std::int64_t> delta =
-      sampler.absorb("not a stats line\ntotal.num.queries=abc\n\ntotal.num.query.rpz.nxdomain=2\n"
-                     "total.num.queries=5\n");
+  const std::map<CounterAction, std::int64_t> delta = sampler.absorb(
+      "not a stats line\ntotal.num.queries=abc\n\ntotal.num.query.rpz.nxdomain=2\n"
+      "total.num.queries=5\n");
   EXPECT_EQ(delta.at(CounterAction::kDeny), 0);  // first absorb: baseline only
   EXPECT_TRUE(sampler.counts_deny());
   EXPECT_EQ(delta.at(CounterAction::kAllow), 0);

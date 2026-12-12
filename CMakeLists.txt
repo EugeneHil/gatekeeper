@@ -24,6 +24,8 @@ set(GATEKEEPER_SOURCES
     src/resolver_manager.cpp
     src/rpz_render.cpp
     src/stats_sampler.cpp
+    src/server.cpp
+    src/service_config.cpp
     src/store.cpp
 )
 

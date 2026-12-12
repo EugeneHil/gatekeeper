@@ -1,5 +1,5 @@
 {
-  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the RPZ files are consumed and how the resolver is driven.",
+  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the resolver is driven, docs/adr/0005-sqlite-persistence.md for the store and docs/adr/0006-aggregate-counters.md for the counters.",
   "policy": {
     "sourcePath": "path/to/policy.json"
   },
@@ -34,5 +34,11 @@
       "port": 53,
       "blockedName": "a-name-the-active-policy-blocks"
     }
+  },
+  "service": {
+    "databasePath": "path/to/state/gatekeeper.sqlite",
+    "policySourcePath": "path/to/state/policy.json",
+    "pollSeconds": 5,
+    "counterRetentionDays": 30
   }
 }

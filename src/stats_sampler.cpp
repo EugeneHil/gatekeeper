@@ -1,7 +1,6 @@
 #include "stats_sampler.hpp"
 
 #include <cstdlib>
-#include <vector>
 #include <functional>
 #include <sstream>
 #include <utility>
@@ -24,19 +23,50 @@ bool parse_entry(const std::string& line, std::string& key, std::int64_t& value)
   return true;
 }
 
-// Sums the named counters, or returns false when none of them is present.
-bool sum_of(const std::map<std::string, std::int64_t>& values,
-            const std::vector<std::string>& keys, std::int64_t& total) {
+// True when the key counts one denied query: an RPZ action counter for the
+// nxdomain or drop action. The names differ between versions: 1.22.0 reports
+// num.rpz.action.rpz-nxdomain, other releases num.query.rpz.nxdomain - the
+// lab transcripts record what each version calls them.
+bool is_deny_key(const std::string& key) {
+  if (key.find("rpz") == std::string::npos) {
+    return false;
+  }
+  return key.find("nxdomain") != std::string::npos || key.find(".drop") != std::string::npos;
+}
+
+bool is_error_key(const std::string& key) {
+  return key.find("num.answer.rcode.SERVFAIL") != std::string::npos ||
+         key.find("num.answer.rcode.REFUSED") != std::string::npos;
+}
+
+bool is_queries_key(const std::string& key) {
+  return key.find("num.queries") == 0 || key.find(".num.queries") != std::string::npos;
+}
+
+// Sums every key the matcher accepts. When both per-thread and total keys
+// match, only the total keys count. False when nothing matched.
+bool sum_matching(const std::map<std::string, std::int64_t>& values,
+                  bool (*matches)(const std::string&), std::int64_t& total) {
   total = 0;
-  bool found = false;
-  for (const std::string& key : keys) {
-    const auto found_key = values.find(key);
-    if (found_key != values.end()) {
-      total += found_key->second;
-      found = true;
+  bool totals_seen = false;
+  bool any = false;
+  for (const auto& entry : values) {
+    if (matches(entry.first)) {
+      any = true;
+      if (entry.first.rfind("total.", 0) == 0) {
+        totals_seen = true;
+      }
     }
   }
-  return found;
+  if (!any) {
+    return false;
+  }
+  for (const auto& entry : values) {
+    if (matches(entry.first) && (!totals_seen || entry.first.rfind("total.", 0) == 0)) {
+      total += entry.second;
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -56,11 +86,9 @@ std::map<CounterAction, std::int64_t> StatsSampler::absorb(const std::string& st
   std::int64_t deny = 0;
   std::int64_t error = 0;
   std::int64_t queries = 0;
-  const bool has_deny =
-      sum_of(current, {"total.num.query.rpz.nxdomain", "total.num.query.rpz.drop"}, deny);
-  const bool has_error =
-      sum_of(current, {"total.num.answer.rcode.SERVFAIL", "total.num.answer.rcode.REFUSED"}, error);
-  const bool has_queries = sum_of(current, {"total.num.queries"}, queries);
+  const bool has_deny = sum_matching(current, is_deny_key, deny);
+  const bool has_error = sum_matching(current, is_error_key, error);
+  const bool has_queries = sum_matching(current, is_queries_key, queries);
 
   counts_deny_ = has_deny;
   counts_error_ = has_error;
@@ -74,12 +102,9 @@ std::map<CounterAction, std::int64_t> StatsSampler::absorb(const std::string& st
     std::int64_t previous_deny = 0;
     std::int64_t previous_error = 0;
     std::int64_t previous_queries = 0;
-    (void)sum_of(previous_, {"total.num.query.rpz.nxdomain", "total.num.query.rpz.drop"},
-                 previous_deny);
-    (void)sum_of(previous_,
-                 {"total.num.answer.rcode.SERVFAIL", "total.num.answer.rcode.REFUSED"},
-                 previous_error);
-    (void)sum_of(previous_, {"total.num.queries"}, previous_queries);
+    (void)sum_matching(previous_, is_deny_key, previous_deny);
+    (void)sum_matching(previous_, is_error_key, previous_error);
+    (void)sum_matching(previous_, is_queries_key, previous_queries);
     if (has_deny) {
       delta[CounterAction::kDeny] = deny > previous_deny ? deny - previous_deny : 0;
     }

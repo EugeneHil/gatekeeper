@@ -25,6 +25,7 @@ server:
 	local-zone: "test." transparent
 	log-queries: no
 	log-replies: no
+	extended-statistics: yes
 	rpz:
 		name: "exceptions.rpz.gatekeeper.test."
 		zonefile: "{{exceptions_zone}}"

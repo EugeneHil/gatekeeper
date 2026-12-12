@@ -2,10 +2,12 @@
 
 #include <sqlite3.h>
 
+#include <array>
 #include <functional>
 #include <mutex>
-#include <vector>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace gatekeeper {
 namespace {
@@ -19,11 +21,13 @@ CREATE TABLE IF NOT EXISTS gatekeeper_schema (
 );
 )";
 
-// Version 1: versioned policies and per-day aggregate counters. One entry per
+// One migration = one schema version = one transaction. Each entry is one SQL
 // statement: sqlite3_prepare_v2 compiles the first statement of a string only,
 // so a migration with several of them has to name them one by one.
-const char* const kMigration1[] = {
-    R"(
+std::vector<std::vector<std::string>> migrations() {
+  static const std::vector<std::vector<std::string>> kMigrations = {
+      {
+          R"(
 CREATE TABLE policies (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     version      INTEGER NOT NULL UNIQUE,
@@ -31,7 +35,7 @@ CREATE TABLE policies (
     active       INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
     activated_at TEXT    NOT NULL DEFAULT ''
 );)",
-    R"(
+          R"(
 CREATE TABLE counters (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     policy_version INTEGER NOT NULL REFERENCES policies (version),
@@ -41,12 +45,10 @@ CREATE TABLE counters (
     error          INTEGER NOT NULL DEFAULT 0,
     UNIQUE (policy_version, day)
 );)",
-};
-
-// One migration = one schema version = one transaction.
-const std::vector<std::vector<std::string>> kMigrations = {
-    {kMigration1[0], kMigration1[1]},
-};
+      },
+  };
+  return kMigrations;
+}
 
 // One prepared statement: binds, steps, and reports the first database error
 // it meets into |error|.
@@ -180,7 +182,7 @@ std::shared_ptr<PolicyDatabase> PolicyDatabase::open(const std::string& path, st
 }
 
 bool PolicyDatabase::execute(const std::string& sql, std::string& error) {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, sql, error);
   if (!statement.ready() || !statement.run(error)) {
     return false;
@@ -190,7 +192,7 @@ bool PolicyDatabase::execute(const std::string& sql, std::string& error) {
 }
 
 int PolicyDatabase::schema_version(std::string& error) const {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, "SELECT COALESCE(MAX(version), 0) FROM gatekeeper_schema", error);
   if (!statement.ready()) {
     return 0;
@@ -207,9 +209,10 @@ bool PolicyDatabase::migrate(std::string& error) {
   if (!error.empty()) {
     return false;
   }
-  for (int version = current + 1; version <= static_cast<int>(std::size(kMigrations)); ++version) {
-    const std::lock_guard<std::mutex> guard(impl_->mutex);
-    const std::vector<std::string>& statements = kMigrations[version - 1];
+  const std::vector<std::vector<std::string>> all_migrations = migrations();
+  for (int version = current + 1; version <= static_cast<int>(all_migrations.size()); ++version) {
+    const std::scoped_lock guard(impl_->mutex);
+    const std::vector<std::string>& statements = all_migrations[version - 1];
     const auto work = [this, &statements, version](std::string& work_error) {
       for (const std::string& sql : statements) {
         Statement apply(impl_->db, sql, work_error);
@@ -224,7 +227,11 @@ bool PolicyDatabase::migrate(std::string& error) {
       return record.ready() && record.bind(1, version) && record.run(work_error);
     };
     if (!in_transaction(impl_->db, work, error)) {
-      error = "migration " + std::to_string(version) + " failed: " + error;
+      std::string message = "migration ";
+      message += std::to_string(version);
+      message += " failed: ";
+      message += error;
+      error = std::move(message);
       return false;
     }
     error.clear();
@@ -233,7 +240,11 @@ bool PolicyDatabase::migrate(std::string& error) {
 }
 
 bool PolicyDatabase::save_policy(const std::string& json, std::string& error) {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  if (json.empty()) {
+    error = "cannot store an empty policy";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
   const auto work = [this, &json](std::string& work_error) {
     Statement deactivate(impl_->db, "UPDATE policies SET active = 0 WHERE active = 1", work_error);
     Statement next(impl_->db, "SELECT COALESCE(MAX(version), 0) + 1 FROM policies", work_error);
@@ -263,7 +274,7 @@ bool PolicyDatabase::save_policy(const std::string& json, std::string& error) {
 }
 
 PolicyRow PolicyDatabase::latest_policy(std::string& error) const {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db,
                       "SELECT version, json, activated_at FROM policies "
                       "WHERE active = 1 ORDER BY version DESC LIMIT 1",
@@ -286,7 +297,7 @@ PolicyRow PolicyDatabase::latest_policy(std::string& error) const {
 }
 
 std::vector<PolicyRow> PolicyDatabase::policies(std::string& error) const {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db,
                       "SELECT version, json, activated_at FROM policies ORDER BY version", error);
   std::vector<PolicyRow> rows;
@@ -305,28 +316,30 @@ std::vector<PolicyRow> PolicyDatabase::policies(std::string& error) const {
   return rows;
 }
 
-bool PolicyDatabase::add_sample(CounterAction action, const std::string& day,
-                                std::string& error) {
+bool PolicyDatabase::add_sample(CounterAction action, const std::string& day, std::string& error) {
   // The action decides which column gains the sample. The policy version is
   // the active one; the foreign key turns a missing version into a failure.
-  const char* column = action == CounterAction::kAllow   ? "allow"
-                       : action == CounterAction::kDeny ? "deny"
-                                                        : "error";
+  const char* column = "error";
+  if (action == CounterAction::kAllow) {
+    column = "allow";
+  } else if (action == CounterAction::kDeny) {
+    column = "deny";
+  }
   // The inserted row starts with the sample in its column; a conflict adds one
   // to the column the action names.
-  const std::string sql =
-      std::string("INSERT INTO counters (policy_version, day, allow, deny, error) "
-                  "VALUES ((SELECT MAX(version) FROM policies WHERE active = 1), ") +
-      (day.empty() ? "date('now')" : "?") + ", " +
-      (action == CounterAction::kAllow ? "1" : "0") + ", " +
-      (action == CounterAction::kDeny ? "1" : "0") + ", " +
-      (action == CounterAction::kError ? "1" : "0") + ") "
-      "ON CONFLICT (policy_version, day) DO UPDATE SET " +
-      column + " = " + column + " + 1";
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::string sql = std::string(
+                              "INSERT INTO counters (policy_version, day, allow, deny, error) "
+                              "VALUES ((SELECT MAX(version) FROM policies WHERE active = 1), ") +
+                          (day.empty() ? "date('now')" : "?") + ", " +
+                          (action == CounterAction::kAllow ? "1" : "0") + ", " +
+                          (action == CounterAction::kDeny ? "1" : "0") + ", " +
+                          (action == CounterAction::kError ? "1" : "0") +
+                          ") "
+                          "ON CONFLICT (policy_version, day) DO UPDATE SET " +
+                          column + " = " + column + " + 1";
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, sql, error);
-  if (!statement.ready() || (!day.empty() && !statement.bind(1, day)) ||
-      !statement.run(error)) {
+  if (!statement.ready() || (!day.empty() && !statement.bind(1, day)) || !statement.run(error)) {
     error = error.empty() ? "cannot add the sample" : error;
     return false;
   }
@@ -343,7 +356,7 @@ bool PolicyDatabase::add_sample(CounterAction action, std::string& error) {
 }
 
 std::vector<CounterRow> PolicyDatabase::counters(std::string& error) const {
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db,
                       "SELECT day, SUM(allow), SUM(deny), SUM(error) FROM counters "
                       "GROUP BY day ORDER BY day",
@@ -367,7 +380,7 @@ std::vector<CounterRow> PolicyDatabase::counters(std::string& error) const {
 
 bool PolicyDatabase::prune_counters(int days, std::int64_t& removed, std::string& error) {
   removed = 0;
-  const std::lock_guard<std::mutex> guard(impl_->mutex);
+  const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db,
                       "DELETE FROM counters WHERE day < "
                       "strftime('%Y-%m-%d', 'now', '-' || ? || ' days')",

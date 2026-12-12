@@ -1,0 +1,28 @@
+#ifndef GATEKEEPER_SERVICE_CONFIG_HPP
+#define GATEKEEPER_SERVICE_CONFIG_HPP
+
+#include <memory>
+#include <string>
+
+#include "resolver_activation.hpp"
+#include "server.hpp"
+
+namespace gatekeeper {
+
+// The service configuration file: where the state lives, how often to poll,
+// and how to drive the resolver (same shape as the resolver config).
+class ServiceConfig {
+ public:
+  std::string database_path;
+  std::string policy_source_path;
+  int poll_seconds = 5;
+  int counter_retention_days = 30;
+  ActivatorOptions resolver;
+
+  // Null and |error| filled when the document is malformed or incomplete.
+  static std::shared_ptr<ServiceConfig> from_json(const std::string& json, std::string& error);
+};
+
+}  // namespace gatekeeper
+
+#endif

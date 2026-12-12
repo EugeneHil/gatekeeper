@@ -40,7 +40,8 @@ endif()
 FetchContent_MakeAvailable(nlohmann_json sqlite3)
 if(NOT TARGET gatekeeper_sqlite3)
     add_library(gatekeeper_sqlite3 STATIC "${sqlite3_SOURCE_DIR}/sqlite3.c")
-    target_include_directories(gatekeeper_sqlite3 PUBLIC "${sqlite3_SOURCE_DIR}")
+    # SYSTEM keeps third-party warnings out of the gatekeeper targets.
+    target_include_directories(gatekeeper_sqlite3 SYSTEM PUBLIC "${sqlite3_SOURCE_DIR}")
     target_compile_definitions(gatekeeper_sqlite3 PRIVATE
         SQLITE_OMIT_LOAD_EXTENSION
         SQLITE_OMIT_DEPRECATED
