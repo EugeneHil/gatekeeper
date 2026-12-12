@@ -19,6 +19,7 @@ set(GATEKEEPER_SOURCES
     src/policy_store.cpp
     src/process.cpp
     src/resolver_activation.cpp
+    src/resolver_config.cpp
     src/resolver_manager.cpp
     src/rpz_render.cpp
 )
