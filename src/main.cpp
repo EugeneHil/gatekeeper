@@ -106,7 +106,7 @@ gatekeeper::ResolverManager make_manager(const gatekeeper::ResolverConfig& confi
   static gatekeeper::ProcessCommander commander;
   static gatekeeper::SubprocessLauncher launcher;
   static gatekeeper::UdpTcpProbe probe;
-  return gatekeeper::ResolverManager(config.options, commander, launcher, probe);
+  return {config.options, commander, launcher, probe};
 }
 
 std::shared_ptr<gatekeeper::ResolverConfig> load_resolver_config(const std::string& path) {
@@ -146,9 +146,9 @@ int resolver_stop(const gatekeeper::ResolverConfig& config) {
 
 int resolver_status(const gatekeeper::ResolverConfig& config) {
   gatekeeper::ProcessCommander commander;
-  const gatekeeper::CommandResult done = commander.run(
-      {config.options.control, "-c", config.options.resolver_conf, "status"},
-      config.options.command_timeout);
+  const gatekeeper::CommandResult done =
+      commander.run({config.options.control, "-c", config.options.resolver_conf, "status"},
+                    config.options.command_timeout);
   std::fputs(done.output.c_str(), stderr);
   return done.exit_code == 0 ? 0 : 1;
 }
@@ -216,8 +216,7 @@ int main(int argc, char** argv) {
     }
     if (args.size() >= 3 && args[0] == "resolver") {
       const std::string& command = args[1];
-      if (command == "activate" || command == "start" || command == "stop" ||
-          command == "status") {
+      if (command == "activate" || command == "start" || command == "stop" || command == "status") {
         return run_resolver_command(args);
       }
     }

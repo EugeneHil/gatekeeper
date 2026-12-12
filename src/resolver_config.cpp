@@ -1,18 +1,35 @@
 #include "resolver_config.hpp"
 
 #include <nlohmann/json.hpp>
+#include <utility>
+#include <vector>
 
 namespace gatekeeper {
 namespace {
 
-bool require_string(const nlohmann::json& document, const char* key, std::string& into,
-                    std::string& error) {
+// The string value of |key|, or an empty string with |present| false when the
+// key is missing, not a string, or empty.
+std::string required_string(const nlohmann::json& document, const char* key, bool& present) {
   const auto found = document.find(key);
   if (found == document.end() || !found->is_string() || found->get<std::string>().empty()) {
-    error = std::string("resolver config needs a non-empty string \"") + key + "\"";
-    return false;
+    present = false;
+    return "";
   }
-  into = found->get<std::string>();
+  present = true;
+  return found->get<std::string>();
+}
+
+bool read_required_strings(const nlohmann::json& document,
+                           const std::vector<std::pair<const char*, std::string*>>& required,
+                           std::string& error) {
+  for (const auto& [key, into] : required) {
+    bool present = false;
+    *into = required_string(document, key, present);
+    if (!present) {
+      error = std::string("resolver config needs a non-empty string \"") + key + "\"";
+      return false;
+    }
+  }
   return true;
 }
 
@@ -40,9 +57,12 @@ bool read_probe(const nlohmann::json& document, ActivatorOptions& options, std::
     error = "\"probe\" must be an object";
     return false;
   }
-  if (!require_string(*probe, "host", options.probe_host, error) ||
-      !require_string(*probe, "blockedName", options.probe_blocked, error)) {
-    error = "the probe is incomplete: " + error;
+  bool host_present = false;
+  bool name_present = false;
+  options.probe_host = required_string(*probe, "host", host_present);
+  options.probe_blocked = required_string(*probe, "blockedName", name_present);
+  if (!host_present || !name_present) {
+    error = R"(the probe needs a string "host" and a string "blockedName")";
     return false;
   }
   const auto port = probe->find("port");
@@ -76,14 +96,18 @@ std::shared_ptr<ResolverConfig> ResolverConfig::from_json(const std::string& jso
   }
   auto config = std::make_shared<ResolverConfig>();
   ActivatorOptions& options = config->options;
-  if (!require_string(document, "unbound", options.unbound, error) ||
-      !require_string(document, "unboundCheckconf", options.checkconf, error) ||
-      !require_string(document, "unboundControl", options.control, error) ||
-      !require_string(document, "resolverConf", options.resolver_conf, error) ||
-      !require_string(document, "confTemplate", options.conf_template_path, error) ||
-      !require_string(document, "exceptionsZonePath", options.exceptions_zone, error) ||
-      !require_string(document, "blocksZonePath", options.blocks_zone, error) ||
-      !require_string(document, "candidateDir", options.candidate_dir, error)) {
+  if (!read_required_strings(document,
+                             {
+                                 {"unbound", &options.unbound},
+                                 {"unboundCheckconf", &options.checkconf},
+                                 {"unboundControl", &options.control},
+                                 {"resolverConf", &options.resolver_conf},
+                                 {"confTemplate", &options.conf_template_path},
+                                 {"exceptionsZonePath", &options.exceptions_zone},
+                                 {"blocksZonePath", &options.blocks_zone},
+                                 {"candidateDir", &options.candidate_dir},
+                             },
+                             error)) {
     return nullptr;
   }
 
