@@ -205,7 +205,7 @@ int run_resolver_command(const std::vector<std::string>& args) {
 std::atomic<bool> g_stop{false};
 
 #ifdef _WIN32
-BOOL WINAPI console_ctrl(DWORD type) {
+BOOL WINAPI console_ctrl(DWORD /*type*/) {
   g_stop = true;
   return TRUE;
 }
