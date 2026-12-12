@@ -82,6 +82,16 @@ manifest.
   the control channel and confirm that the policy is in force. On any error it
   restores the previous files, and if the daemon is gone it starts the service
   again.
+  Implemented on 2026-12-12 in `src/resolver_activation` and
+  `src/resolver_manager`, with `checkconf_accepted` applying the strict rule
+  above, a rollback that restores both zone files and reloads them, a restart
+  of the resolver before every activation when its control channel is deaf,
+  and a behaviour probe that asks the resolver for a name the new policy
+  blocks and expects NXDOMAIN over UDP, confirmed over TCP, so a policy NXDOMAIN
+  is never confused with an upstream SERVFAIL. The DNS lab drives this sequence
+  end to end through the `gatekeeper` CLI on every platform it covers
+  ([the lab README](../../tests/integration/dns/README.md)). The pilot
+  behaviour of the probe name has still to be observed on the host.
 - Neither step fails closed on every version. On 1.22.0 a reload that met a
   malformed policy file stopped the resolver while `reload` still answered
   `ok`. On 1.26.3 for Windows, `unbound-checkconf` exited 0 on a malformed and
