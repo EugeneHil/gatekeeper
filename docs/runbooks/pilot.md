@@ -28,7 +28,9 @@ values (addresses, ports, keys) stay outside Git, and the Guardian service on
 1. Install Unbound from the verified installer; keep the default service name.
 2. Copy Gatekeeper's state directory (service config from
    `config.example.json`, resolver template, empty database) onto the host;
-   secrets stay out of Git.
+   secrets stay out of Git. Restrict the state directory to the service
+   account: the database, the audit trail and the zone files live there, and
+   the activation replaces files inside it by name.
 3. `gatekeeper serve --config service.json` first as a console process. Do not
    register the service until the console run is green.
 
