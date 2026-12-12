@@ -144,9 +144,22 @@ class GatekeeperActivationTests(unittest.TestCase):
         return run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
 
     def run_cli(self, *arguments):
-        return subprocess.run(
-            [BIN] + list(arguments), capture_output=True, universal_newlines=True, timeout=180
-        )
+        # Output goes to files, not pipes: the CLI spawns children that would
+        # otherwise inherit the pipe handles and keep communicate() alive after
+        # a kill on Windows.
+        with tempfile.TemporaryDirectory() as output_dir:
+            stdout_path = os.path.join(output_dir, "stdout.txt")
+            stderr_path = os.path.join(output_dir, "stderr.txt")
+            done = subprocess.run(
+                [BIN] + list(arguments),
+                stdout=open(stdout_path, "w", encoding="utf-8"),
+                stderr=open(stderr_path, "w", encoding="utf-8"),
+                timeout=120,
+            )
+            with open(stdout_path, encoding="utf-8") as out, open(stderr_path, encoding="utf-8") as err:
+                done.stdout = out.read()
+                done.stderr = err.read()
+            return done
 
     def write_json(self, path, document):
         with open(path, "w", encoding="utf-8") as target:
