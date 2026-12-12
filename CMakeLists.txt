@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
-project(gatekeeper VERSION 0.1.0 LANGUAGES CXX)
+# C is enabled for the SQLite amalgamation; see docs/adr/0005-sqlite-persistence.md.
+project(gatekeeper VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,12 +23,13 @@ set(GATEKEEPER_SOURCES
     src/resolver_config.cpp
     src/resolver_manager.cpp
     src/rpz_render.cpp
+    src/store.cpp
 )
 
 add_library(gatekeeper_lib STATIC ${GATEKEEPER_SOURCES})
 target_include_directories(gatekeeper_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(gatekeeper_lib PUBLIC cxx_std_17)
-target_link_libraries(gatekeeper_lib PUBLIC nlohmann_json::nlohmann_json
+target_link_libraries(gatekeeper_lib PUBLIC nlohmann_json::nlohmann_json gatekeeper_sqlite3
     PRIVATE gatekeeper_warnings)
 
 add_executable(gatekeeper src/main.cpp)

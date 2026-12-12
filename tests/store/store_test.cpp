@@ -1,0 +1,176 @@
+#include "store.hpp"
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <string>
+
+namespace fs = std::filesystem;
+using gatekeeper::CounterAction;
+using gatekeeper::CounterRow;
+using gatekeeper::PolicyDatabase;
+using gatekeeper::PolicyRow;
+
+namespace {
+
+std::string unique_db_path(const char* tag) {
+  return (fs::temp_directory_path() /
+          ("gatekeeper-store-" + std::string(tag) + "-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".sqlite"))
+      .string();
+}
+
+}  // namespace
+
+TEST(StoreTest, OpenCreatesTheFileAndMigrateAppliesVersionOneOnce) {
+  const std::string path = unique_db_path("v1");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  EXPECT_EQ(db->schema_version(error), 1);
+  // A second migrate is a no-op.
+  ASSERT_TRUE(db->migrate(error)) << error;
+  EXPECT_EQ(db->schema_version(error), 1);
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, OpenFailureIsReported) {
+  std::string error;
+  EXPECT_EQ(PolicyDatabase::open("/no/such/directory/store.sqlite", error), nullptr);
+  EXPECT_FALSE(error.empty());
+}
+
+TEST(StoreTest, AFailedMigrationLeavesTheSchemaWhereItWas) {
+  const std::string path = unique_db_path("rollback");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  // A table with the migration's name already exists, so migration 1 fails.
+  ASSERT_TRUE(db->execute("CREATE TABLE policies (id INTEGER)", error)) << error;
+  EXPECT_FALSE(db->migrate(error));
+  EXPECT_NE(error.find("policies"), std::string::npos) << error;
+  EXPECT_EQ(db->schema_version(error), 0);
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, SavePolicyInsertsTheNextVersionAndActivatesItAlone) {
+  const std::string path = unique_db_path("policies");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})", error))
+      << error;
+
+  const PolicyRow latest = db->latest_policy(error);
+  ASSERT_EQ(latest.version, 2);
+  EXPECT_NE(latest.json.find("example.test"), std::string::npos);
+  EXPECT_FALSE(latest.activated_at.empty());
+
+  const std::vector<PolicyRow> all = db->policies(error);
+  ASSERT_EQ(all.size(), 2U);
+  EXPECT_EQ(all[0].version, 1);
+  EXPECT_EQ(all[0].json, R"({"version":1,"rules":[]})");
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, TheLastGoodVersionSurvivesARestart) {
+  const std::string path = unique_db_path("restart");
+  std::string error;
+  const std::string json = R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})";
+  {
+    auto db = PolicyDatabase::open(path, error);
+    ASSERT_NE(db, nullptr) << error;
+    ASSERT_TRUE(db->migrate(error)) << error;
+    ASSERT_TRUE(db->save_policy(json, error)) << error;
+  }  // closed
+  auto reopened = PolicyDatabase::open(path, error);
+  ASSERT_NE(reopened, nullptr) << error;
+  const PolicyRow latest = reopened->latest_policy(error);
+  ASSERT_EQ(latest.version, 1);
+  EXPECT_EQ(latest.json, json);
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, AnEmptyDatabaseHasNoLatestPolicy) {
+  const std::string path = unique_db_path("empty");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  const PolicyRow latest = db->latest_policy(error);
+  EXPECT_EQ(latest.version, 0);
+  EXPECT_TRUE(latest.json.empty());
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, SamplesAggregatePerDayAndPerPolicyVersion) {
+  const std::string path = unique_db_path("counters");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+
+  ASSERT_TRUE(db->add_sample(CounterAction::kAllow, "2026-12-11", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kAllow, "2026-12-11", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-11", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kError, "2026-12-12", error));
+
+  const std::vector<CounterRow> rows = db->counters(error);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0].day, "2026-12-11");
+  EXPECT_EQ(rows[0].allow, 2);
+  EXPECT_EQ(rows[0].deny, 1);
+  EXPECT_EQ(rows[0].error, 0);
+  EXPECT_EQ(rows[1].day, "2026-12-12");
+  EXPECT_EQ(rows[1].error, 1);
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, PruningRemovesOnlyTheDaysBeforeTheRetention) {
+  const std::string path = unique_db_path("prune");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-01", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-10", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-12", error));
+
+  std::int64_t removed = 0;
+  ASSERT_TRUE(db->prune_counters(7, removed, error)) << error;
+  // Seven days before today (2026-12-12) cut at 2026-12-05, so only the
+  // 2026-12-01 row goes.
+  EXPECT_EQ(removed, 1);
+
+  const std::vector<CounterRow> rows = db->counters(error);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0].day, "2026-12-10");
+  EXPECT_EQ(rows[1].day, "2026-12-12");
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, AddSampleWithoutAPolicyVersionIsRejected) {
+  const std::string path = unique_db_path("nosample");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  EXPECT_FALSE(db->add_sample(CounterAction::kAllow, "2026-12-12", error));
+  EXPECT_NE(error.find("policy"), std::string::npos) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
