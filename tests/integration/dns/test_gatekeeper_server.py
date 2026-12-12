@@ -89,7 +89,7 @@ class GatekeeperServerTests(unittest.TestCase):
 
                 service = subprocess.Popen(
                     [BIN, "serve", "--config", config],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 try:
                     # The policy is in force shortly after the start.
@@ -135,7 +135,7 @@ class GatekeeperServerTests(unittest.TestCase):
                 config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
                 service = subprocess.Popen(
                     [BIN, "serve", "--config", config],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
