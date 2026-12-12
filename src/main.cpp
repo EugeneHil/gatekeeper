@@ -235,6 +235,7 @@ int serve(const std::string& config_path) {
   gatekeeper::ServiceOptions service_options;
   service_options.database_path = config->database_path;
   service_options.policy_source_path = config->policy_source_path;
+  service_options.audit_path = config->audit_path;
   service_options.counter_retention_days = config->counter_retention_days;
   service_options.resolver = config->resolver;
   gatekeeper::GatekeeperServer server(service_options, commander, launcher, probe);

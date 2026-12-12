@@ -51,6 +51,14 @@ std::shared_ptr<ServiceConfig> ServiceConfig::from_json(const std::string& json,
     return nullptr;
   }
   config->policy_source_path = source->get<std::string>();
+  const auto audit = document.find("auditPath");
+  if (audit != document.end() && !audit->is_null()) {
+    if (!audit->is_string() || audit->get<std::string>().empty()) {
+      error = R"("auditPath" must be a non-empty string when present)";
+      return nullptr;
+    }
+    config->audit_path = audit->get<std::string>();
+  }
   if (!optional_int(document, "pollSeconds", 5, config->poll_seconds, error) ||
       !optional_int(document, "counterRetentionDays", 30, config->counter_retention_days, error)) {
     return nullptr;

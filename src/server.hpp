@@ -1,11 +1,13 @@
 #ifndef GATEKEEPER_SERVER_HPP
 #define GATEKEEPER_SERVER_HPP
 
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "audit_log.hpp"
 #include "policy.hpp"
 #include "process.hpp"
 #include "resolver_activation.hpp"
@@ -26,6 +28,7 @@ enum class ServerState : std::uint8_t {
 struct ServiceOptions {
   std::string database_path;
   std::string policy_source_path;
+  std::string audit_path;  // empty: no audit trail is written
   int counter_retention_days = 30;
   ActivatorOptions resolver;
 };
@@ -69,12 +72,15 @@ class GatekeeperServer {
   std::shared_ptr<const Policy> recover_policy(std::string& error, bool& from_source,
                                                std::string& source_text);
   void sample_stats(std::string& error);
+  void audit(const std::string& event,
+             std::initializer_list<std::pair<const char*, const char*>> fields);
 
   ServiceOptions options_;
   Commander& commander_;
   ResolverManager manager_;
   mutable std::mutex mutex_;
   std::shared_ptr<PolicyDatabase> database_;
+  std::unique_ptr<AuditLog> audit_;
   StatsSampler sampler_;
   std::string last_source_;
   bool have_source_ = false;

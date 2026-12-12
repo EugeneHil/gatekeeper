@@ -13,6 +13,7 @@ include(Warnings)
 include(Dependencies)
 
 set(GATEKEEPER_SOURCES
+    src/audit_log.cpp
     src/conf_template.cpp
     src/dns_probe.cpp
     src/fs_util.cpp

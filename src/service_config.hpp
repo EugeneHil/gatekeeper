@@ -15,6 +15,7 @@ class ServiceConfig {
  public:
   std::string database_path;
   std::string policy_source_path;
+  std::string audit_path;
   int poll_seconds = 5;
   int counter_retention_days = 30;
   ActivatorOptions resolver;

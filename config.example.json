@@ -39,6 +39,7 @@
     "databasePath": "path/to/state/gatekeeper.sqlite",
     "policySourcePath": "path/to/state/policy.json",
     "pollSeconds": 5,
-    "counterRetentionDays": 30
+    "counterRetentionDays": 30,
+    "auditPath": "path/to/state/audit.jsonl"
   }
-}
+}\n

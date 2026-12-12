@@ -221,7 +221,7 @@ TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPolicyWhenTheSourceBreaks) {
   std::string error;
   ASSERT_TRUE(server->start(error)) << error;
 
-  write_file(policy_source, R"({"version":1,"rules":[{"domain": }}");
+  write_file(policy_source, R"json({"version":1,"rules":[{"domain": }}")json");
   EXPECT_FALSE(server->poll(error));
   EXPECT_EQ(server->state(), ServerState::kRunning);
   EXPECT_NE(error.find("policy"), std::string::npos) << error;
@@ -237,8 +237,6 @@ TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPolicyWhenTheSourceBreaks) {
 
 TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPolicyWhenTheResolverRefuses) {
   FakeCommander commander;
-  commander.respond("unbound-checkconf", "candidate.conf",
-                    failing("error: parse error in blocks.rpz.candidate"));
   FakeLauncher launcher;
   FakeProbe probe;
   probe.answer_.answered = true;
@@ -246,9 +244,11 @@ TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPolicyWhenTheResolverRefuses) {
   auto server = make(commander, launcher, probe);
   std::string error;
   ASSERT_TRUE(server->start(error)) << error;
+  // The resolver refuses every candidate from now on.
+  commander.respond("unbound-checkconf", "candidate.conf",
+                    failing("error: parse error in blocks.rpz.candidate"));
 
-  write_file(policy_source,
-             R"({"version":1,"rules":[{"domain":"example.test","action":"block"},)"
+  write_file(policy_source, R"({"version":1,"rules":[{"domain":"example.test","action":"block"},)"
                             R"({"domain":"later.test","action":"block"}]})");
   EXPECT_FALSE(server->poll(error));
   EXPECT_EQ(server->state(), ServerState::kRunning);
@@ -258,6 +258,27 @@ TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPolicyWhenTheResolverRefuses) {
   auto db = database(db_error);
   EXPECT_EQ(db->latest_policy(db_error).version, 1);
 
+  ASSERT_TRUE(server->shutdown(error));
+}
+
+TEST_F(GatekeeperServerTest, TheServiceWritesAnAuditTrailOfItsDecisions) {
+  options.audit_path = (dir / "state" / "audit.jsonl").string();
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  write_file(policy_source, R"json({"version":1,"rules":[{"domain": }}")json");
+  EXPECT_FALSE(server->poll(error));
+
+  const std::string trail = read_file(dir / "state" / "audit.jsonl");
+  EXPECT_NE(trail.find("\"event\":\"service.started\""), std::string::npos) << trail;
+  EXPECT_NE(trail.find("\"event\":\"policy.activated\""), std::string::npos) << trail;
+  EXPECT_NE(trail.find("\"event\":\"policy.rejected\""), std::string::npos) << trail;
+  EXPECT_EQ(trail.find("example.test"), std::string::npos) << trail;
   ASSERT_TRUE(server->shutdown(error));
 }
 

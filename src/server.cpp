@@ -135,8 +135,26 @@ bool GatekeeperServer::start(std::string& error) {
   state_ = ServerState::kRunning;
   last_error_ = boot_detail;
   error = boot_detail;
+  if (!options_.audit_path.empty()) {
+    audit_ = std::make_unique<AuditLog>(options_.audit_path);
+  }
+  audit("service.started", {{"policy", policy != nullptr ? "active" : "forward-only"}});
+  if (policy != nullptr) {
+    audit("policy.activated", {{"source", "recovery"}});
+  }
   sample_stats(error);
   return true;
+}
+
+void GatekeeperServer::audit(const std::string& event,
+                             std::initializer_list<std::pair<const char*, const char*>> fields) {
+  // The trail must never stop the service: an unwritable audit file costs the
+  // entry, not the run.
+  if (audit_ == nullptr) {
+    return;
+  }
+  std::error_code ec;
+  audit_->record(event, fields, ec);
 }
 
 void GatekeeperServer::sample_stats(std::string& error) {
@@ -184,6 +202,7 @@ bool GatekeeperServer::poll(std::string& error) {
       error =
           "the policy source is invalid (" + parse_error + "); the last good policy stays active";
       last_error_ = error;
+      audit("policy.rejected", {{"reason", "invalid source"}});
       sample_stats(error);
       return false;
     }
@@ -193,15 +212,18 @@ bool GatekeeperServer::poll(std::string& error) {
     if (!done.accepted) {
       error = "the policy change was not applied: " + done.detail;
       last_error_ = error;
+      audit("policy.rejected", {{"reason", "resolver refused"}});
       sample_stats(error);
       return false;
     }
     if (!database_->save_policy(source, error)) {
       error = "the policy is in force but was not persisted: " + error;
       last_error_ = error;
+      audit("policy.rejected", {{"reason", "store refused"}});
       sample_stats(error);
       return false;
     }
+    audit("policy.activated", {{"source", "operator"}});
     last_source_ = source;
     have_source_ = true;
     last_error_.clear();
@@ -217,7 +239,9 @@ bool GatekeeperServer::poll(std::string& error) {
 bool GatekeeperServer::shutdown(std::string& error) {
   const std::scoped_lock guard(mutex_);
   sample_stats(error);
+  audit("service.stopped", {});
   database_.reset();
+  audit_.reset();
   state_ = ServerState::kStopped;
   error.clear();
   return true;
