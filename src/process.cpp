@@ -1,5 +1,6 @@
 #include "process.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -11,9 +12,10 @@
 #include <windows.h>
 #else
 #include <poll.h>
-#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <csignal>
 #endif
 
 #ifdef __APPLE__
@@ -164,14 +166,106 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
 
 #else  // POSIX
 
+namespace {
+
+constexpr int kWriteEnd = 1;
+
+std::array<int, 2> make_pipe() {
+  std::array<int, 2> fds{-1, -1};
+  if (::pipe(fds.data()) != 0) {
+    fds = {-1, -1};
+  }
+  return fds;
+}
+
+// Replaces the process image with the program. Only returns when the program
+// could not be started; the parent then reads exit status 127.
+void exec_child(const std::vector<char*>& argv, const std::array<int, 2>& stdout_pipe,
+                const std::array<int, 2>& stderr_pipe) {
+  dup2(stdout_pipe[kWriteEnd], STDOUT_FILENO);
+  dup2(stderr_pipe[kWriteEnd], STDERR_FILENO);
+  for (int fd : {stdout_pipe[0], stdout_pipe[1], stderr_pipe[0], stderr_pipe[1]}) {
+    close(fd);
+  }
+  execvp(argv[0], argv.data());
+  std::fprintf(stderr, "exec failed: %s\n", std::strerror(errno));
+}
+
+// Reads both pipes until end of file, appending what arrives to |out|, with one
+// poll loop for the still-open descriptors. Returns false when the deadline
+// passed first; the descriptors that stayed open are closed by the caller.
+bool drain_pipes(std::array<int, 2>& fds, std::string& out,
+                 std::chrono::steady_clock::time_point deadline) {
+  std::array<char, 4096> buffer;
+  bool stdout_open = fds[0] >= 0;
+  bool stderr_open = fds[1] >= 0;
+  while (stdout_open || stderr_open) {
+    std::vector<pollfd> watched;
+    for (int fd : fds) {
+      if (fd >= 0) {
+        watched.push_back({fd, POLLIN, 0});
+      }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return false;
+    }
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    const int ready = poll(watched.data(), static_cast<nfds_t>(watched.size()),
+                           static_cast<int>(remaining.count()));
+    if (ready < 0) {
+      continue;
+    }
+    for (const pollfd& entry : watched) {
+      if ((static_cast<unsigned>(entry.revents) & static_cast<unsigned>(POLLIN | POLLHUP)) == 0) {
+        continue;
+      }
+      const ssize_t bytes = ::read(entry.fd, buffer.data(), buffer.size());
+      const bool side = entry.fd == fds[0];
+      if (bytes <= 0) {
+        close(entry.fd);
+        if (side) {
+          fds[0] = -1;
+          stdout_open = false;
+        } else {
+          fds[1] = -1;
+          stderr_open = false;
+        }
+      } else {
+        out.append(buffer.data(), static_cast<std::size_t>(bytes));
+      }
+    }
+  }
+  return true;
+}
+
+int collect_child(pid_t child, bool timed_out, std::string& out) {
+  if (timed_out) {
+    kill(child, SIGKILL);
+    out += "\ncommand killed at the timeout";
+  }
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (WIFEXITED(status)) {
+    return WEXITSTATUS(status);
+  }
+  if (WIFSIGNALED(status)) {
+    return 128 + WTERMSIG(status);
+  }
+  return -1;
+}
+
+}  // namespace
+
 CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
                                     std::chrono::milliseconds timeout) {
   if (arguments.empty()) {
     return {-1, "no program given"};
   }
-  int stdout_pipe[2];
-  int stderr_pipe[2];
-  if (pipe(stdout_pipe) != 0 || pipe(stderr_pipe) != 0) {
+  std::array<int, 2> stdout_pipe = make_pipe();
+  std::array<int, 2> stderr_pipe = make_pipe();
+  if (stdout_pipe[0] < 0 || stderr_pipe[0] < 0) {
     return {-1, spawn_failure(arguments.front(), "pipe failed")};
   }
 
@@ -187,85 +281,22 @@ CommandResult ProcessCommander::run(const std::vector<std::string>& arguments,
     return {-1, spawn_failure(arguments.front(), "fork failed")};
   }
   if (child == 0) {
-    dup2(stdout_pipe[1], STDOUT_FILENO);
-    dup2(stderr_pipe[1], STDERR_FILENO);
-    close(stdout_pipe[0]);
-    close(stdout_pipe[1]);
-    close(stderr_pipe[0]);
-    close(stderr_pipe[1]);
-    execvp(argv[0], argv.data());
-    std::fprintf(stderr, "exec failed: %s\n", std::strerror(errno));
+    exec_child(argv, stdout_pipe, stderr_pipe);
     _exit(127);
   }
-  close(stdout_pipe[1]);
-  close(stderr_pipe[1]);
+  close(stdout_pipe[kWriteEnd]);
+  close(stderr_pipe[kWriteEnd]);
 
   const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::array<int, 2> read_ends = {stdout_pipe[0], stderr_pipe[0]};
   CommandResult done;
-  int fds[2] = {stdout_pipe[0], stderr_pipe[0]};
-  bool stdout_open = true;
-  bool stderr_open = true;
-  char buffer[4096];
-  bool timed_out = false;
-  while (stdout_open || stderr_open) {
-    pollfd watched[2];
-    nfds_t count = 0;
-    int index_of[2] = {-1, -1};
-    for (int i = 0; i < 2; ++i) {
-      const bool open = i == 0 ? stdout_open : stderr_open;
-      if (!open) {
-        continue;
-      }
-      watched[count].fd = fds[i];
-      watched[count].events = POLLIN;
-      index_of[count] = i;
-      ++count;
-    }
-    if (count == 0) {
-      break;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline) {
-      timed_out = true;
-      break;
-    }
-    const int remaining = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-    const int ready = poll(watched, count, remaining);
-    if (ready < 0) {
-      continue;
-    }
-    for (nfds_t i = 0; i < count; ++i) {
-      if ((watched[i].revents & (POLLIN | POLLHUP)) == 0) {
-        continue;
-      }
-      const ssize_t read_bytes = ::read(watched[i].fd, buffer, sizeof(buffer));
-      if (read_bytes <= 0) {
-        if (index_of[i] == 0) {
-          stdout_open = false;
-        } else {
-          stderr_open = false;
-        }
-      } else {
-        done.output.append(buffer, static_cast<std::size_t>(read_bytes));
-      }
+  const bool drained = drain_pipes(read_ends, done.output, deadline);
+  for (int fd : read_ends) {
+    if (fd >= 0) {
+      close(fd);
     }
   }
-
-  if (timed_out) {
-    kill(child, SIGKILL);
-    done.output += "\ncommand killed at the timeout";
-  }
-  int status = 0;
-  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
-  }
-  close(stdout_pipe[0]);
-  close(stderr_pipe[0]);
-  if (WIFEXITED(status)) {
-    done.exit_code = WEXITSTATUS(status);
-  } else if (WIFSIGNALED(status)) {
-    done.exit_code = 128 + WTERMSIG(status);
-  }
+  done.exit_code = collect_child(child, !drained, done.output);
   return done;
 }
 
