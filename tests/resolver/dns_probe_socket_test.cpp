@@ -32,6 +32,12 @@ namespace {
 using gatekeeper::DnsAnswer;
 using gatekeeper::UdpTcpProbe;
 
+#ifdef _WIN32
+using SignedSize = int;
+#else
+using SignedSize = ssize_t;
+#endif
+
 void startup_sockets() {
 #ifdef _WIN32
   static const bool ready = [] {
@@ -103,12 +109,11 @@ SocketHandle open_tcp(std::uint16_t& port) {
 // A well-formed NXDOMAIN response carrying the id of the query it answers.
 std::string nxdomain_response(const char* query_id) {
   std::string wire;
-  wire.push_back(query_id[0]);
-  wire.push_back(query_id[1]);
-  wire.push_back(0x81);
-  wire.push_back(0x83);
-  for (int i = 0; i < 8; ++i) {
-    wire.push_back(0x00);
+  wire.push_back(static_cast<char>(static_cast<unsigned char>(query_id[0])));
+  wire.push_back(static_cast<char>(static_cast<unsigned char>(query_id[1])));
+  static const int kFlags[] = {0x81, 0x83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int byte : kFlags) {
+    wire.push_back(static_cast<char>(byte));
   }
   return wire;
 }
@@ -120,7 +125,7 @@ void serve_udp(SocketHandle fd) {
   sockaddr_in source;
   socklen_t length = sizeof(source);
   while (true) {
-    const ssize_t received =
+    const SignedSize received =
         recvfrom(fd, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&source), &length);
     if (received <= 0) {
       break;
