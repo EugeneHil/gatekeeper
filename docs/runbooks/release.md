@@ -1,0 +1,51 @@
+# Release checklist (develop → main)
+
+What the owner executes for every `vX.Y.Z`. The repository never deploys by
+itself: there are no deploy credentials here, and the host-side steps wait
+for [the pilot runbook](pilot.md).
+
+## Versioning
+
+- Semver, `vMAJOR.MINOR.PATCH`, tagged on `main` only.
+- MINOR bumps when the service gains a user-visible capability (a new panel
+  route, a new policy field, a new resolver behaviour); PATCH for fixes;
+  MAJOR when the database schema, the service config or the policy format
+  changes in a way an upgrade cannot absorb silently.
+- `project(gatekeeper VERSION ...)` in CMakeLists.txt and `version` in
+  vcpkg.json move with the tag.
+
+## Before the release PR
+
+1. `develop` green: CI (Windows, macOS), the DNS lab (Ubuntu, Windows), and
+   the coverage gate locally on top of the merge candidate.
+2. Every ADR touching the release is Accepted or has its open questions
+   answered in its Status section.
+3. The audit trail and counters schema changes, if any, are covered by a
+   migration that an older database can apply.
+4. `pre-commit run --all-files` passes on the release branch.
+5. The changelog lives in the release PR description: what changed, what
+   decisions were made, what is left open.
+
+## The release PR
+
+1. Branch `release/vX.Y.Z` from `develop`, open a PR into `main`; GitHub
+   allows only `develop` as the source (the ruleset templates in
+   `tooling/github/`).
+2. Squash-merge is not used for releases: the PR merges with a merge commit so
+   `main` keeps the release boundary.
+3. Tag `vX.Y.Z` on the merge commit in `main`, annotated, message
+   `gatekeeper vX.Y.Z`.
+
+## After the tag
+
+1. Build the Windows artifact from the tag (`cmake --preset windows-release`),
+   name it `gatekeeper-vX.Y.Z-windows-amd64.zip`, and record its SHA-256 next
+   to the artifact the way NLnetLabs publishes theirs — our own binaries carry
+   no Authenticode signature either, and the pilot host verifies downloads by
+   hash.
+2. Keep the previous artifact and the previous database backup; the rollback
+   is: stop the service, restore the previous artifact and database files,
+   start, run the [pilot verification](pilot.md#3-verification-per-client).
+3. `.github/workflows/deploy.yml` (host deployment) stays unwritten until the
+   ADR 0001 host rows are verified and the owner decides how credentials
+   reach the host; this checklist is what that workflow will encode.

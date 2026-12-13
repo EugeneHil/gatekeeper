@@ -866,6 +866,22 @@ def log_review(lab, report):
         report.observe("Such a line", " ".join(line.split()[2:]))
 
 
+def stats_review(lab, report):
+    """What the resolver statistics expose, without resetting anything but the
+    resolver's own counters. Gatekeeper feeds its aggregate counters from this
+    output (ADR 0006), so the transcripts record which keys a version reports."""
+    done = lab.control_command(lab.resolver_conf, "stats_noreset")
+    if done.returncode != 0:
+        report.observe("Resolver statistics", "stats_noreset failed: %s" % " ".join((done.stdout + done.stderr).split()))
+        return
+    keys = sorted(line.split("=", 1)[0] for line in (done.stdout + done.stderr).splitlines() if "=" in line)
+    rpz = [key for key in keys if "rpz" in key]
+    if rpz:
+        report.observe("Resolver statistics", "%d keys; rpz counters: %s" % (len(keys), ", ".join(rpz)))
+    else:
+        report.observe("Resolver statistics", "%d keys; none of them carry rpz, so deny counts are unavailable" % len(keys))
+
+
 def reasons(log, workdir):
     """The error and fatal lines of a log, without their process tags."""
     return [tidy(line, workdir) for line in log.splitlines() if "fatal" in line or "error:" in line]
@@ -912,6 +928,7 @@ def perform_local(options):
         blocks = policy_scenario(lab, report)
         outage(lab, report)
         log_review(lab, report)
+        stats_review(lab, report)
         unvalidated_reload(lab, report, blocks)
     except LabError as error:
         report.check("Lab runs to the end", "no lab error", str(error), False)

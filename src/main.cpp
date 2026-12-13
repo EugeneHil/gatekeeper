@@ -1,3 +1,6 @@
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -5,6 +8,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "policy.hpp"
@@ -14,6 +18,13 @@
 #include "resolver_config.hpp"
 #include "resolver_manager.hpp"
 #include "rpz_render.hpp"
+#include "server.hpp"
+#include "service_config.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -191,6 +202,71 @@ int run_resolver_command(const std::vector<std::string>& args) {
   return done.accepted ? 0 : 1;
 }
 
+std::atomic<bool> g_stop{false};
+
+#ifdef _WIN32
+BOOL WINAPI console_ctrl(DWORD /*type*/) {
+  g_stop = true;
+  return TRUE;
+}
+#else
+void console_ctrl(int /*signal*/) { g_stop = true; }
+#endif
+
+// The daemon loop: start once, poll on an interval, shut down on the first
+// Ctrl-C or termination request. The resolver keeps serving whatever a stop
+// leaves in place; see GatekeeperServer.
+int serve(const std::string& config_path) {
+  bool readable = false;
+  const std::string json = read_file(config_path, readable);
+  if (!readable) {
+    std::fprintf(stderr, "cannot read service config: %s\n", config_path.c_str());
+    return 1;
+  }
+  std::string error;
+  const auto config = gatekeeper::ServiceConfig::from_json(json, error);
+  if (config == nullptr) {
+    std::fprintf(stderr, "service config invalid: %s\n", error.c_str());
+    return 1;
+  }
+  gatekeeper::ProcessCommander commander;
+  gatekeeper::SubprocessLauncher launcher;
+  gatekeeper::UdpTcpProbe probe;
+  gatekeeper::ServiceOptions service_options;
+  service_options.database_path = config->database_path;
+  service_options.policy_source_path = config->policy_source_path;
+  service_options.audit_path = config->audit_path;
+  service_options.counter_retention_days = config->counter_retention_days;
+  service_options.resolver = config->resolver;
+  gatekeeper::GatekeeperServer server(service_options, commander, launcher, probe);
+  if (!server.start(error)) {
+    std::fprintf(stderr, "the service cannot start: %s\n", error.c_str());
+    return 1;
+  }
+  std::fputs(error.c_str(), stderr);
+  std::fputs("\nservice running\n", stdout);
+  std::fflush(stdout);
+#ifdef _WIN32
+  SetConsoleCtrlHandler(console_ctrl, TRUE);
+#else
+  std::signal(SIGINT, console_ctrl);
+  std::signal(SIGTERM, console_ctrl);
+#endif
+  while (!g_stop) {
+    std::this_thread::sleep_for(std::chrono::seconds(config->poll_seconds));
+    if (server.poll(error)) {
+      continue;
+    }
+    std::fprintf(stderr, "poll: %s\n", error.c_str());
+  }
+  if (!server.shutdown(error)) {
+    std::fprintf(stderr, "shutdown: %s\n", error.c_str());
+    return 1;
+  }
+  std::fputs("service stopped\n", stdout);
+  return 0;
+}
+
 void print_usage() {
   std::fprintf(stderr,
                "usage:\n"
@@ -200,7 +276,8 @@ void print_usage() {
                "  gatekeeper resolver start --config RESOLVER.json\n"
                "  gatekeeper resolver stop --config RESOLVER.json\n"
                "  gatekeeper resolver status --config RESOLVER.json\n"
-               "  gatekeeper resolver activate --config RESOLVER.json --policy P.json\n");
+               "  gatekeeper resolver activate --config RESOLVER.json --policy P.json\n"
+               "  gatekeeper serve --config SERVICE.json\n");
 }
 
 }  // namespace
@@ -213,6 +290,9 @@ int main(int argc, char** argv) {
     }
     if (args.size() >= 2 && args[0] == "rpz" && args[1] == "render") {
       return rpz_render(args);
+    }
+    if (args.size() == 3 && args[0] == "serve" && args[1] == "--config") {
+      return serve(args[2]);
     }
     if (args.size() >= 3 && args[0] == "resolver") {
       const std::string& command = args[1];

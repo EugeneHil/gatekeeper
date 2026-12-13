@@ -1,5 +1,6 @@
 #include "conf_template.hpp"
 
+#include <algorithm>
 #include <regex>
 #include <utility>
 
@@ -24,6 +25,18 @@ bool render_template(const std::string& text, const std::map<std::string, std::s
     const auto found = values.find((*it)[1]);
     if (found == values.end()) {
       error = "no value for placeholder {{" + it->str(1) + "}}";
+      out.clear();
+      return false;
+    }
+    // The value lands verbatim in the resolver config; a control byte would
+    // let it inject lines of its own. Paths and addresses have none.
+    const bool control_byte = std::any_of(found->second.begin(), found->second.end(), [](char c) {
+      const auto byte = static_cast<unsigned char>(c);
+      return byte < 0x20U || byte == 0x7FU;
+    });
+    if (control_byte) {
+      error = "the value for placeholder {{" + it->str(1) +
+              "}} holds a control character and would corrupt the resolver config";
       out.clear();
       return false;
     }
