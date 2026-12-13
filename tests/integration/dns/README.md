@@ -11,6 +11,7 @@ Probes for the DNS design in [ADR 0001](../../../docs/adr/0001-dns-topology.md) 
 | `winhost.py` | Read-only PowerShell queries for a Windows host. Used for the socket listing and by the baseline collector. |
 | `host_baseline.py` | Records the host rows ADR 0001 marks unverified. Reads only. |
 | `run_tests.py` | Runs the tests and fails when one was skipped without naming a platform. |
+| `test_gatekeeper.py` | Drives the `gatekeeper` CLI end to end: rendered policy files through `unbound-checkconf`, rename, reload, behaviour probe, rollback and recovery of a dead resolver. Needs `GATEKEEPER_BIN`. |
 | `unbound.conf.in` | Resolver under test, written from ADR 0002. Rendered with the lab addresses. |
 | `upstream.conf.in`, `test.zone` | Controlled upstream: a second Unbound, authoritative for `test.`, logging every query it receives. |
 | `policy/exceptions.rpz`, `policy/blocks.rpz` | Baseline policy. Exceptions are read before blocks. |
@@ -30,6 +31,15 @@ Nothing is installed and host DNS settings are untouched. The resolver binds one
 python3 tests/integration/dns/run.py local --transcript tests/integration/dns/transcripts/<date>-<host>-unbound-<version>.md
 python3 tests/integration/dns/run_tests.py
 ```
+
+[CI](../../../.github/workflows/dns-lab.yml) builds the `gatekeeper` CLI first and exports it as `GATEKEEPER_BIN`, so the resolver-side activation of GK-3 runs on the same Ubuntu and Windows runners as the lab. To run the same locally:
+
+```sh
+cmake --preset macos && cmake --build --preset macos --target gatekeeper
+GATEKEEPER_BIN="$PWD/build/macos/gatekeeper" python3 tests/integration/dns/run_tests.py
+```
+
+The gatekeeper tests skip, naming the platform, when `GATEKEEPER_BIN` is not set.
 
 Pass `--keep` to keep the temporary directory, `--workdir DIR` to choose it, `--scope TEXT` to say in the transcript where the lab ran. The exit code is 0 only when every check passed and the lab ran to the end.
 

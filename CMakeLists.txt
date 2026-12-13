@@ -12,9 +12,15 @@ include(Warnings)
 include(Dependencies)
 
 set(GATEKEEPER_SOURCES
+    src/conf_template.cpp
+    src/dns_probe.cpp
     src/fs_util.cpp
     src/policy.cpp
     src/policy_store.cpp
+    src/process.cpp
+    src/resolver_activation.cpp
+    src/resolver_config.cpp
+    src/resolver_manager.cpp
     src/rpz_render.cpp
 )
 

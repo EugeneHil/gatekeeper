@@ -1,5 +1,5 @@
 {
-  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology and docs/adr/0002-resolver-selection.md for how the RPZ files are consumed.",
+  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the RPZ files are consumed and how the resolver is driven.",
   "policy": {
     "sourcePath": "path/to/policy.json"
   },
@@ -8,5 +8,31 @@
     "exceptionsZonePath": "path/to/exceptions.rpz",
     "blocksZone": "blocks.rpz.gatekeeper.test.",
     "blocksZonePath": "path/to/blocks.rpz"
+  },
+  "resolver": {
+    "unbound": "path/to/unbound",
+    "unboundCheckconf": "path/to/unbound-checkconf",
+    "unboundControl": "path/to/unbound-control",
+    "resolverConf": "path/to/unbound.conf",
+    "confTemplate": "path/to/unbound.conf.in",
+    "templateValues": {
+      "workdir": "path/to/state",
+      "listen": "192.168.137.1",
+      "port": "53",
+      "do_ip6": "no",
+      "allow": "192.168.137.0/24",
+      "upstream": "1.1.1.1@53",
+      "control_port": "8953",
+      "logfile": "path/to/state/resolver.log",
+      "pidfile": "path/to/state/resolver.pid"
+    },
+    "candidateDir": "path/to/candidates",
+    "commandTimeoutSeconds": 60,
+    "confirmTimeoutSeconds": 8,
+    "probe": {
+      "host": "192.168.137.1",
+      "port": 53,
+      "blockedName": "a-name-the-active-policy-blocks"
+    }
   }
 }

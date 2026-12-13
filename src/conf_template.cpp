@@ -1,0 +1,45 @@
+#include "conf_template.hpp"
+
+#include <regex>
+#include <utility>
+
+namespace gatekeeper {
+namespace {
+
+const std::regex& placeholder_pattern() {
+  static const std::regex pattern(R"(\{\{(\w+)\}\})");
+  return pattern;
+}
+
+}  // namespace
+
+bool render_template(const std::string& text, const std::map<std::string, std::string>& values,
+                     std::string& out, std::string& error) {
+  out.clear();
+  std::smatch last;
+  bool any = false;
+  for (auto it = std::sregex_iterator(text.begin(), text.end(), placeholder_pattern());
+       it != std::sregex_iterator(); ++it) {
+    out += it->prefix().str();
+    const auto found = values.find((*it)[1]);
+    if (found == values.end()) {
+      error = "no value for placeholder {{" + it->str(1) + "}}";
+      out.clear();
+      return false;
+    }
+    out += found->second;
+    last = *it;
+    any = true;
+  }
+  out += any ? last.suffix().str() : text;
+  std::smatch leftover;
+  if (std::regex_search(out, leftover, placeholder_pattern())) {
+    error = "placeholder not filled: " + leftover[0].str();
+    out.clear();
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+}  // namespace gatekeeper

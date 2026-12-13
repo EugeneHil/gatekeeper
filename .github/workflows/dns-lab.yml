@@ -1,17 +1,17 @@
 name: DNS lab
 on:
   pull_request:
-    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
   push:
     branches: [develop]
-    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**"]
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
 permissions:
   contents: read
 jobs:
   tests:
     name: Lab tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +52,49 @@ jobs:
           Start-Process -FilePath $setup -ArgumentList "/S" -Wait
           Get-ChildItem "C:\Program Files\Unbound" -Name
           & "C:\Program Files\Unbound\unbound.exe" -V
+      # The lab tests drive the gatekeeper CLI, so the service-side activation
+      # runs against the real resolver on every platform the lab covers.
+      - name: Build the gatekeeper CLI on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ninja-build
+          cmake --preset linux
+          cmake --build --preset linux --target gatekeeper
+          echo "GATEKEEPER_BIN=$GITHUB_WORKSPACE/build/linux/gatekeeper" >> "$GITHUB_ENV"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Fetch vcpkg history
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The preinstalled vcpkg clone may be old or shallow and lack the manifest baseline commit.
+          $shallow = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse --is-shallow-repository
+          if ($shallow -eq 'true') {
+            git -C $env:VCPKG_INSTALLATION_ROOT fetch --unshallow origin
+          } else {
+            git -C $env:VCPKG_INSTALLATION_ROOT fetch origin
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check out vcpkg at the manifest baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Ports and version files are read from the vcpkg working tree, so it must match the baseline.
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not $baseline) { throw 'vcpkg.json has no builtin-baseline' }
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout --detach $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the gatekeeper CLI on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake --preset windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset windows --target gatekeeper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "GATEKEEPER_BIN=$env:GITHUB_WORKSPACE\build\windows\gatekeeper.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run the lab tests
         shell: bash
         run: |
