@@ -1,0 +1,8 @@
+; Allow exceptions. Unbound reads this zone before blocks.rpz, so an exception
+; wins over a block. A bare trigger matches one name and a wildcard trigger its
+; children at any depth, so every rule is written twice. The trigger sits inside
+; the RPZ zone: the zone name is part of the owner name.
+exceptions.rpz.gatekeeper.test.	3600	IN	SOA	localhost. hostmaster.gatekeeper.test. ( 1 3600 600 86400 60 )
+exceptions.rpz.gatekeeper.test.	3600	IN	NS	localhost.
+safe.example.test.exceptions.rpz.gatekeeper.test.	300	IN	CNAME	rpz-passthru.
+*.safe.example.test.exceptions.rpz.gatekeeper.test.	300	IN	CNAME	rpz-passthru.

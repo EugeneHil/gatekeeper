@@ -1,0 +1,115 @@
+name: DNS lab
+on:
+  pull_request:
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+  push:
+    branches: [develop]
+    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Lab tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Unbound on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unbound
+          # The package confines /usr/sbin/unbound with AppArmor, which cannot read a lab directory under /tmp.
+          # A copy at another path is not confined.
+          sudo apparmor_status 2>/dev/null | grep -i -A2 unbound || echo "no unbound profile in apparmor_status"
+          sudo mkdir -p /opt/unbound-lab
+          sudo cp /usr/sbin/unbound /usr/sbin/unbound-control /usr/sbin/unbound-checkconf /opt/unbound-lab/
+          echo "/opt/unbound-lab" >> "$GITHUB_PATH"
+          unbound -V
+      - name: Install Unbound on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $setup = Join-Path $env:RUNNER_TEMP "unbound_setup_1.26.3.exe"
+          Invoke-WebRequest -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe" -OutFile $setup
+          # The log of this step is the record of the installer signature.
+          $signature = Get-AuthenticodeSignature $setup
+          Write-Host "installer signature: $($signature.Status) ($($signature.StatusMessage))"
+          Write-Host "signer: $($signature.SignerCertificate.Subject)"
+          # The installer carries no Authenticode signature, so its integrity rests on what NLnetLabs publishes beside it.
+          $content = (Invoke-WebRequest -UseBasicParsing -Uri "https://nlnetlabs.nl/downloads/unbound/unbound_setup_1.26.3.exe.sha256").Content
+          if ($content -is [byte[]]) { $content = [Text.Encoding]::ASCII.GetString($content) }
+          $published = ($content.Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sha256 published: $published"
+          Write-Host "sha256 installer: $actual"
+          if ($published -ne $actual) { exit 1 }
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          Get-ChildItem "C:\Program Files\Unbound" -Name
+          & "C:\Program Files\Unbound\unbound.exe" -V
+      # The lab tests drive the gatekeeper CLI, so the service-side activation
+      # runs against the real resolver on every platform the lab covers.
+      - name: Build the gatekeeper CLI on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ninja-build
+          cmake --preset linux
+          cmake --build --preset linux --target gatekeeper
+          echo "GATEKEEPER_BIN=$GITHUB_WORKSPACE/build/linux/gatekeeper" >> "$GITHUB_ENV"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Fetch vcpkg history
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The preinstalled vcpkg clone may be old or shallow and lack the manifest baseline commit.
+          $shallow = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse --is-shallow-repository
+          if ($shallow -eq 'true') {
+            git -C $env:VCPKG_INSTALLATION_ROOT fetch --unshallow origin
+          } else {
+            git -C $env:VCPKG_INSTALLATION_ROOT fetch origin
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check out vcpkg at the manifest baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Ports and version files are read from the vcpkg working tree, so it must match the baseline.
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not $baseline) { throw 'vcpkg.json has no builtin-baseline' }
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout --detach $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the gatekeeper CLI on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake --preset windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset windows --target gatekeeper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "GATEKEEPER_BIN=$env:GITHUB_WORKSPACE\build\windows\gatekeeper.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run the lab tests
+        shell: bash
+        run: |
+          python --version
+          openssl version
+          python tests/integration/dns/run_tests.py
+      - name: Run the lab once more and print its transcript
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) scope="GitHub Actions runner windows-latest, Windows Server 2025. Unbound 1.26.3 from the official installer, as a console process and not as a service. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+            Linux) scope="GitHub Actions runner ubuntu-latest. Unbound from the Ubuntu package, a copy outside its AppArmor profile. Loopback on one host: not a WireGuard tunnel and not the pilot host." ;;
+          esac
+          transcript="$RUNNER_TEMP/transcript.md"
+          python tests/integration/dns/run.py local --scope "$scope" --transcript "$transcript"
+          echo "TRANSCRIPT BEGIN"
+          cat "$transcript"
+          echo "TRANSCRIPT END"
