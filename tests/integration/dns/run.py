@@ -364,10 +364,18 @@ class Lab(Target):
         """Remove the temporary directory, with the control keys in it. A directory the lab was given stays."""
         if not self.owns_workdir:
             return
-        try:
-            shutil.rmtree(self.workdir)
-        except OSError:
-            print("lab files kept in %s" % self.workdir)
+        deadline = time.monotonic() + STOP_SECONDS
+        while True:
+            try:
+                shutil.rmtree(self.workdir)
+                return
+            except OSError:
+                # A just-stopped daemon can hold the directory for a moment on
+                # Windows before its last handles are released.
+                if time.monotonic() >= deadline:
+                    print("lab files kept in %s" % self.workdir)
+                    return
+                time.sleep(0.2)
 
     def zone_path(self, zone):
         return self.path(os.path.join("policy", zone + ".rpz"))
@@ -530,7 +538,13 @@ class Lab(Target):
         self.launch(self.resolver_conf, self.control_ok)
 
     def stop(self, conf, probe):
-        """Stop one daemon and wait until its probe stops succeeding."""
+        """Stop one daemon and wait until its probe stops succeeding.
+
+        The probe can stop succeeding while the process is still exiting: a
+        daemon closes its control channel before the process is gone, and on
+        Windows the work directory stays in use until then. So the tracked
+        process is waited out before this returns.
+        """
         name = os.path.basename(conf)
         try:
             self.control_command(conf, "stop")
@@ -541,9 +555,21 @@ class Lab(Target):
             try:
                 probe()
             except (OSError, dnswire.ProbeError, subprocess.CalledProcessError):
-                return
+                break
             time.sleep(0.2)
-        raise LabError("%s did not stop" % name)
+        else:
+            raise LabError("%s did not stop" % name)
+        self.wait_out(conf)
+
+    def wait_out(self, conf):
+        """Wait for the tracked process of conf to exit, if one is still running."""
+        process = self.started.get(conf)
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.wait(timeout=STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
 
     def stop_all(self):
         """Stop both daemons. Raises naming each one that still answers: unbound runs in the
@@ -557,6 +583,11 @@ class Lab(Target):
         for process in self.processes:
             if process.poll() is None:
                 process.kill()
+        for process in self.processes:
+            try:
+                process.wait(timeout=STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
         for handle in self.handles:
             handle.close()
         if stuck:
