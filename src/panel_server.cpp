@@ -39,6 +39,14 @@ using nlohmann::json;
 #ifdef _WIN32
 // The Windows SDK names the same API WSAPoll with a ULONG count.
 using nfds_t = ULONG;
+// Winsock spells poll WSAPoll; the arguments and the result mean the same.
+int poll_sockets(pollfd* fds, nfds_t count, int timeout_ms) {
+  return WSAPoll(fds, count, timeout_ms);
+}
+#else
+int poll_sockets(pollfd* fds, ::nfds_t count, int timeout_ms) {
+  return ::poll(fds, count, timeout_ms);
+}
 #endif
 
 namespace gatekeeper {
@@ -612,10 +620,10 @@ bool PanelServer::poll(std::string& error) {
     if (connections_[i]->stage == Connection::Stage::kWriting) {
       events = static_cast<short>(POLLIN | POLLOUT);
     }
-    fds.push_back({connections_[i]->fd, events, 0});
+    fds.push_back({static_cast<SocketFd>(connections_[i]->fd), events, 0});
     index_by_fd.push_back(i);
   }
-  const int ready = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), kPollTimeoutMs);
+  const int ready = poll_sockets(fds.data(), static_cast<nfds_t>(fds.size()), kPollTimeoutMs);
   if (ready < 0) {
     error = std::string("the panel poll failed (") + errno_message() + ")";
     last_error_ = error;

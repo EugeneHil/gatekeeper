@@ -1,6 +1,7 @@
 #ifndef GATEKEEPER_PANEL_HTTP_HPP
 #define GATEKEEPER_PANEL_HTTP_HPP
 
+#include <cstdint>
 #include <string>
 #include <vector>
 

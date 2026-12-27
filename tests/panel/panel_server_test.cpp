@@ -29,8 +29,6 @@ void test_close_fd(TestSocketFd fd) { closesocket(fd); }
 struct TestWinsock {
   TestWinsock() {
     WSADATA data{};
-    WSADATA_UNUSED(data);
-    (void)data;
     ok_ = WSAStartup(MAKEWORD(2, 2), &data) == 0;
   }
   ~TestWinsock() {
@@ -171,7 +169,7 @@ class PanelClient {
 
   bool connect_once() {
     fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd_ < 0) {
+    if (fd_ == kInvalidTestFd) {
       return false;
     }
     sockaddr_in address{};
@@ -179,16 +177,16 @@ class PanelClient {
     address.sin_port = htons(static_cast<std::uint16_t>(port_));
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-      ::close(fd_);
-      fd_ = -1;
+      test_close_fd(fd_);
+      fd_ = kInvalidTestFd;
       return false;
     }
     ssl_.reset(SSL_new(context_.get()));
-    SSL_set_fd(ssl_.get(), fd_);
+    SSL_set_fd(ssl_.get(), static_cast<int>(fd_));
     if (SSL_connect(ssl_.get()) != 1) {
       ssl_.reset();
-      ::close(fd_);
-      fd_ = -1;
+      test_close_fd(fd_);
+      fd_ = kInvalidTestFd;
       return false;
     }
     return true;
@@ -267,7 +265,7 @@ class PlainClient {
   bool server_replies(const std::string& bytes) {
     (void)::send(fd_, bytes.data(), static_cast<int>(bytes.size()), 0);
     char buffer[256];
-    const int got = ::recv(fd_, buffer, sizeof(buffer), 0);
+    const int got = ::recv(fd_, buffer, static_cast<int>(sizeof(buffer)), 0);
     return got > 0;
   }
 
