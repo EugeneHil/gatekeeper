@@ -194,6 +194,18 @@ class GatekeeperServerTests(unittest.TestCase):
                         if self.ask_from(PEER_ADDRESSES[0], lab.host, lab.port, "example.test") == "NXDOMAIN":
                             break
                         time.sleep(0.5)
+                    # What the resolver saw when a check fails: the client
+                    # addresses it answered and its rpz counters.
+                    lab.control_command(lab.resolver_conf, "verbosity", "3")
+                    lab.control_command(lab.resolver_conf, "log_replies", "yes")
+
+                    def diagnose():
+                        log = lab.read_log("resolver.log")
+                        stats = lab.control_command(lab.resolver_conf, "stats_noreset").stdout
+                        return "\n--- resolver log tail ---\n%s\n--- stats ---\n%s" % (
+                            "\n".join(log.splitlines()[-40:]),
+                            "\n".join(line for line in stats.splitlines()
+                                       if "rpz" in line or "view" in line))
 
                     def ask(source, name):
                         # Unbound keeps one message cache for every view: an
@@ -207,16 +219,16 @@ class GatekeeperServerTests(unittest.TestCase):
                         return answer.rcode
 
                     # The first peer's own policy: example.test blocked, later.test left alone.
-                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NXDOMAIN")
-                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR")
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
                     # The second peer's: later.test blocked, example.test left alone.
-                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN")
-                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR")
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
                     # A view does not read the resolver's own rpz zones: an address
                     # that belongs to no enrolled peer falls to the empty default
                     # view and resolves freely, the pilot's fail-open rule.
-                    self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR")
-                    self.assertEqual(ask(lab.host, "example.test"), "NOERROR")
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
                 finally:
                     service.terminate()
                     try:
