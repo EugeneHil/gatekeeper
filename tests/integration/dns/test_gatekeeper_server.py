@@ -185,21 +185,26 @@ class GatekeeperServerTests(unittest.TestCase):
                 ])
                 config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
                 service_log = os.path.join(lab.workdir, "service.log")
+                service_out = os.path.join(lab.workdir, "service.out")
                 service = subprocess.Popen(
                     [BIN, "serve", "--config", config],
-                    stdout=subprocess.DEVNULL, stderr=open(service_log, "w"),
+                    stdout=open(service_out, "w"), stderr=open(service_log, "w"),
                 )
                 try:
-                    deadline = time.monotonic() + 15
+                    # The lab's own zones block example.test before the service
+                    # runs, so an answer proves nothing about the views. The
+                    # service prints this line once its first activation is done.
+                    deadline = time.monotonic() + 60
                     while time.monotonic() < deadline:
-                        if self.ask_from(PEER_ADDRESSES[0], lab.host, lab.port, "example.test") == "NXDOMAIN":
+                        with open(service_out, encoding="utf-8", errors="replace") as source:
+                            if "service running" in source.read():
+                                break
+                        if service.poll() is not None:
                             break
-                        time.sleep(0.5)
-                    # What the resolver saw when a check fails: the client
-                    # addresses it answered and its rpz counters.
-                    lab.control_command(lab.resolver_conf, "verbosity", "3")
-                    lab.control_command(lab.resolver_conf, "log_replies", "yes")
-
+                        time.sleep(0.2)
+                    with open(service_out, encoding="utf-8", errors="replace") as source:
+                        self.assertIn("service running", source.read(), "the service did not finish its first activation")
+                    # What the service and the resolver saw when a check fails.
                     def diagnose():
                         log = lab.read_log("resolver.log")
                         stats = lab.control_command(lab.resolver_conf, "stats_noreset").stdout
@@ -215,9 +220,9 @@ class GatekeeperServerTests(unittest.TestCase):
                                        if "rpz" in line or "view" in line))
 
                     def ask(source, name):
-                        # Unbound keeps one message cache for every view: an
-                        # answer cached for one peer would be served to the
-                        # next. Each check starts from a name nobody cached.
+                        # Whether views share the message cache is not settled;
+                        # each check starts from a name nobody cached, so a
+                        # cached answer from another view cannot decide it.
                         lab.control_command(lab.resolver_conf, "flush", name)
                         try:
                             answer = dnswire.query_from(source, lab.host, lab.port, name, timeout=2.0)
@@ -231,9 +236,8 @@ class GatekeeperServerTests(unittest.TestCase):
                     # The second peer's: later.test blocked, example.test left alone.
                     self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
-                    # A view does not read the resolver's own rpz zones: an address
-                    # that belongs to no enrolled peer falls to the empty default
-                    # view and resolves freely, the pilot's fail-open rule.
+                    # An address that belongs to no enrolled peer falls to the empty
+                    # default view and resolves freely, the pilot's fail-open rule.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
                 finally:
