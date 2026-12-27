@@ -67,7 +67,7 @@ bool AuditLog::record(const std::string& event,
   ec.clear();
   std::string line = R"({"event":")" + escape(event.c_str()) + R"(","at":")" + utc_now() + R"(")";
   for (const auto& [name, value] : fields) {
-    line += R"(",")";
+    line += R"(,")";
     line += escape(name);
     line += R"(":")";
     line += escape(value);
