@@ -21,10 +21,37 @@
 #define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+namespace {
+using TestSocketFd = SOCKET;
+constexpr TestSocketFd kInvalidTestFd = INVALID_SOCKET;
+void test_close_fd(TestSocketFd fd) { closesocket(fd); }
+struct TestWinsock {
+  TestWinsock() {
+    WSADATA data{};
+    WSADATA_UNUSED(data);
+    (void)data;
+    ok_ = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  }
+  ~TestWinsock() {
+    if (ok_) {
+      WSACleanup();
+    }
+  }
+  bool ok_ = false;
+};
+}  // namespace
 #else
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <csignal>
+namespace {
+using TestSocketFd = int;
+constexpr TestSocketFd kInvalidTestFd = -1;
+void test_close_fd(TestSocketFd fd) { close(fd); }
+}  // namespace
 #endif
 
 namespace fs = std::filesystem;
@@ -34,7 +61,9 @@ namespace fs = std::filesystem;
 class IgnoreSigPipeEnvironment : public ::testing::Environment {
  public:
   void SetUp() override {
-#ifndef _WIN32
+#ifdef _WIN32
+    static TestWinsock winsock;  // initializes the library for the test run
+#else
     ::signal(SIGPIPE, SIG_IGN);
 #endif
   }
@@ -201,9 +230,9 @@ class PanelClient {
     if (ssl_ != nullptr) {
       ssl_.reset();
     }
-    if (fd_ >= 0) {
-      ::close(fd_);
-      fd_ = -1;
+    if (fd_ != kInvalidTestFd) {
+      test_close_fd(fd_);
+      fd_ = kInvalidTestFd;
     }
   }
 
@@ -217,7 +246,7 @@ class PanelClient {
 
   std::unique_ptr<SSL_CTX, SslCtxDeleter> context_;
   std::unique_ptr<SSL, SslDeleter> ssl_;
-  int fd_ = -1;
+  TestSocketFd fd_ = kInvalidTestFd;
   int port_ = 0;
 };
 
@@ -230,7 +259,8 @@ class PlainClient {
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    return fd_ >= 0 && ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+    return fd_ != kInvalidTestFd &&
+           ::connect(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
   }
 
   // Writes plain bytes and reports whether the server sent anything back.
@@ -242,13 +272,13 @@ class PlainClient {
   }
 
   ~PlainClient() {
-    if (fd_ >= 0) {
-      ::close(fd_);
+    if (fd_ != kInvalidTestFd) {
+      test_close_fd(fd_);
     }
   }
 
  private:
-  int fd_ = -1;
+  TestSocketFd fd_ = kInvalidTestFd;
 };
 
 std::string cookie_value(const std::string& response, const std::string& name) {
@@ -573,6 +603,70 @@ TEST(PanelServerTest, CountersAndAuditTailAreReadableWithASession) {
     EXPECT_NE(audit.find(" 200 "), std::string::npos) << audit;
     EXPECT_NE(audit.find("panel.started"), std::string::npos) << audit;
     client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, RefusesAWildcardBindAddress) {
+  PanelFixture fixture(9444);
+  fixture.options.bind_address = "0.0.0.0";
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  EXPECT_FALSE(server.start(error));
+  EXPECT_NE(error.find("wildcard"), std::string::npos) << error;
+  EXPECT_EQ(server.state(), PanelState::kFailed);
+}
+
+TEST(PanelServerTest, AnAbsurdContentLengthIsRefusedNotFatal) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    // The length exceeds uint64: the answer is a refusal, never a crash of
+    // the daemon that also serves DNS.
+    const std::string absurd = client.exchange(
+        "POST /policy HTTP/1.1\r\nHost: panel\r\nContent-Length: "
+        "99999999999999999999999999\r\n\r\nx");
+    EXPECT_NE(absurd.find(" 413 "), std::string::npos) << absurd;
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+  EXPECT_EQ(server.state(), PanelState::kStopped);
+}
+
+TEST(PanelServerTest, ASilentClientIsDroppedAtItsDeadline) {
+  PanelFixture fixture(9444);
+  auto now = std::chrono::steady_clock::now();
+  PanelCallbacks callbacks = fixture.make_callbacks();
+  callbacks.now = [&now] { return now; };
+  PanelServer server(fixture.options, callbacks);
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    // Eight clients open sockets and send nothing; the ninth is shed while
+    // the silent ones live.
+    std::vector<std::unique_ptr<PlainClient>> silent;
+    for (int i = 0; i < 8; ++i) {
+      auto client = std::make_unique<PlainClient>();
+      ASSERT_TRUE(client->connect(9444));
+      silent.push_back(std::move(client));
+    }
+    PlainClient ninth;
+    EXPECT_TRUE(ninth.connect(9444));  // TCP connect succeeds, the panel sheds it
+
+    // Past the connection budget every silent client is gone and a new one
+    // is accepted again.
+    now += std::chrono::seconds(11);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    PlainClient after;
+    EXPECT_TRUE(after.connect(9444));
   }
   std::string shutdown_error;
   ASSERT_TRUE(server.shutdown(shutdown_error));

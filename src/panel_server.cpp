@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -34,6 +35,11 @@
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+#ifdef _WIN32
+// The Windows SDK names the same API WSAPoll with a ULONG count.
+using nfds_t = ULONG;
+#endif
 
 namespace gatekeeper {
 namespace {
@@ -99,9 +105,9 @@ void set_non_blocking(SocketFd fd) {
 
 [[nodiscard]] std::string errno_message() {
 #ifdef _WIN32
-  char buffer[80] = {};
-  strerror_s(buffer, sizeof(buffer), errno);
-  return buffer;
+  // Winsock errors live in WSAGetLastError, not errno; the code is the
+  // honest message without a FormatMessage dependency here.
+  return "winsock error " + std::to_string(static_cast<unsigned long>(WSAGetLastError()));
 #else
   return std::strerror(errno);
 #endif
@@ -344,7 +350,9 @@ struct HeadPeek {
   std::size_t position = 0;
   while (true) {
     const std::size_t line_end = input.find("\r\n", position);
-    if (line_end == std::string::npos || line_end >= head_end) {
+    // The head's terminator begins at |head_end|: a line that ends there is
+    // the last header line and belongs to the head.
+    if (line_end == std::string::npos || line_end > head_end) {
       break;
     }
     const std::string line = input.substr(position, line_end - position);
@@ -369,7 +377,20 @@ struct HeadPeek {
       peek.malformed = true;  // the full parse reports it
       return peek;
     }
-    const unsigned long long parsed = std::stoull(value);
+    // More digits than uint64 can hold is already beyond any bound; read the
+    // length without an exception, which would escape into the daemon.
+    if (value.size() > 18) {
+      peek.too_large = true;
+      return peek;
+    }
+    std::uint64_t parsed = 0;
+    const char* begin = value.data();
+    const char* end_ptr = begin + value.size();
+    const auto result = std::from_chars(begin, end_ptr, parsed, 10);
+    if (result.ec != std::errc() || result.ptr != end_ptr) {
+      peek.malformed = true;
+      return peek;
+    }
     if (parsed > kMaxBodyBytes) {
       peek.too_large = true;
       return peek;
@@ -417,7 +438,9 @@ bool PanelServer::start(std::string& error) {
     error.clear();
     return true;
   }
-  const SocketLibrary socket_library;
+  // Function-local static: the library lives until process exit, not until
+  // start() returns (WSACleanup would retire the sockets immediately).
+  static SocketLibrary socket_library;
   if (!socket_library.ok()) {
     error = "the socket library could not be initialized";
     state_ = PanelState::kFailed;
@@ -525,6 +548,13 @@ bool PanelServer::bind_listener(std::string& error) {
     error = "the panel bind address is not an IPv4 address: " + options_.bind_address;
     return false;
   }
+  // The handoff rule: never a wildcard. A bind to 0.0.0.0 would serve the
+  // panel to every network the host sits on.
+  if (address.s_addr == INADDR_ANY || address.s_addr == INADDR_BROADCAST) {
+    error = "the panel bind address must be an exact interface address, not a wildcard: " +
+            options_.bind_address;
+    return false;
+  }
   const SocketFd fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd == kInvalidFd) {
     error = "the panel socket could not be created";
@@ -576,9 +606,11 @@ bool PanelServer::poll(std::string& error) {
   fds.push_back({listener_fd, POLLIN, 0});
   index_by_fd.push_back(static_cast<std::size_t>(-1));
   for (std::size_t i = 0; i < connections_.size(); ++i) {
+    // A writing connection may need to read again (TLS 1.3 post-handshake
+    // data), so both directions stay interesting.
     short events = POLLIN;
     if (connections_[i]->stage == Connection::Stage::kWriting) {
-      events = POLLOUT;
+      events = static_cast<short>(POLLIN | POLLOUT);
     }
     fds.push_back({connections_[i]->fd, events, 0});
     index_by_fd.push_back(i);
@@ -592,7 +624,14 @@ bool PanelServer::poll(std::string& error) {
 
   accept_new_connections();
   const auto now = callbacks_.now();
+  // A silent client earns its drop without announcing anything: the deadline
+  // sweep runs over every connection, not only the ready ones.
   std::vector<std::size_t> to_drop;
+  for (std::size_t i = 0; i < connections_.size(); ++i) {
+    if (connections_[i]->deadline < now) {
+      to_drop.push_back(i);
+    }
+  }
   for (std::size_t f = 1; f < fds.size(); ++f) {
     const auto revents = static_cast<unsigned int>(fds[f].revents);
     if (revents == 0U) {
@@ -953,8 +992,14 @@ HttpResponse PanelServer::policy_submit(const HttpRequest& request) {
   }
   std::string apply_error;
   if (callbacks_.on_policy_change == nullptr || !callbacks_.on_policy_change(apply_error)) {
-    audit("panel.policy_update", {{"outcome", "refused"}});
-    return error_response(409, "the service refused the policy: " + apply_error);
+    // The policy source holds the new text; the next successful service tick
+    // applies it through the validated path. The answer says so instead of
+    // claiming a refusal the next tick may already have undone.
+    audit("panel.policy_update", {{"outcome", "deferred"}});
+    return error_response(409,
+                          "the service did not apply the policy now; it stays as the "
+                          "policy source (" +
+                              apply_error + ")");
   }
   audit("panel.policy_update", {{"outcome", "applied"}});
   PanelPage page;

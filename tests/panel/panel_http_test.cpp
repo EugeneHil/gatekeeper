@@ -109,6 +109,15 @@ TEST(PanelHttpTest, BytesAfterTheBodyAreMalformed) {
             HttpParseStatus::kMalformed);
 }
 
+TEST(PanelHttpTest, AContentLengthBeyondUint64IsTooLarge) {
+  std::string error;
+  HttpRequest request;
+  EXPECT_EQ(parse_http_request(
+                "POST /policy HTTP/1.1\r\nContent-Length: 99999999999999999999999999\r\n\r\n",
+                request, error),
+            HttpParseStatus::kTooLarge);
+}
+
 TEST(PanelHttpTest, AHeaderWithoutAColonIsMalformed) {
   std::string error;
   HttpRequest request;

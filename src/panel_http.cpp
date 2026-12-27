@@ -97,6 +97,11 @@ HttpParseStatus parse_header_line(const std::string& line, HttpRequest& out,
     return HttpParseStatus::kMalformed;
   }
   if (name == "content-length") {
+    // More digits than uint64 can hold is already beyond any bound.
+    if (value.size() > 18) {
+      error = "the body exceeds the limit";
+      return HttpParseStatus::kTooLarge;
+    }
     const char* begin = value.data();
     const char* end_ptr = begin + value.size();
     std::uint64_t parsed = 0;
