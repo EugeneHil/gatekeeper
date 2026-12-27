@@ -151,15 +151,56 @@ TEST(StoreTest, PruningRemovesOnlyTheDaysBeforeTheRetention) {
   ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-12", error));
 
   std::int64_t removed = 0;
-  ASSERT_TRUE(db->prune_counters(7, removed, error)) << error;
-  // Seven days before today (2026-12-12) cut at 2026-12-05, so only the
-  // 2026-12-01 row goes.
+  ASSERT_TRUE(db->prune_counters(7, "2026-12-12", removed, error)) << error;
+  // Seven days before the given today (2026-12-12) cut at 2026-12-05, so only
+  // the 2026-12-01 row goes.
   EXPECT_EQ(removed, 1);
 
   const std::vector<CounterRow> rows = db->counters(error);
   ASSERT_EQ(rows.size(), 2U);
   EXPECT_EQ(rows[0].day, "2026-12-10");
   EXPECT_EQ(rows[1].day, "2026-12-12");
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, PruningKeepsTheCutOffDayItself) {
+  const std::string path = unique_db_path("prune-edge");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-04", error));
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-05", error));
+
+  std::int64_t removed = 0;
+  ASSERT_TRUE(db->prune_counters(7, "2026-12-12", removed, error)) << error;
+  // The cut-off is 2026-12-05: the retention keeps that day and drops the one
+  // before it.
+  EXPECT_EQ(removed, 1);
+
+  const std::vector<CounterRow> rows = db->counters(error);
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].day, "2026-12-05");
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, PruningWithAnUnreadableTodayRemovesNothing) {
+  const std::string path = unique_db_path("prune-bad-day");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+  ASSERT_TRUE(db->add_sample(CounterAction::kDeny, "2026-12-01", error));
+
+  std::int64_t removed = 0;
+  ASSERT_TRUE(db->prune_counters(7, "not-a-day", removed, error)) << error;
+  // No cut-off can be computed, so nothing is older than it.
+  EXPECT_EQ(removed, 0);
+  EXPECT_EQ(db->counters(error).size(), 1U);
   std::error_code ec;
   fs::remove(path, ec);
 }
