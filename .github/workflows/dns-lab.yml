@@ -57,7 +57,7 @@ jobs:
       - name: Build the gatekeeper CLI on Ubuntu
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y ninja-build libssl-dev
           cmake --preset linux
           cmake --build --preset linux --target gatekeeper
           echo "GATEKEEPER_BIN=$GITHUB_WORKSPACE/build/linux/gatekeeper" >> "$GITHUB_ENV"

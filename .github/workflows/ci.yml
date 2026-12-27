@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
-        run: brew install ninja llvm
+        run: brew install ninja llvm openssl@3
       - name: Configure
         run: cmake --preset macos
       - name: Build

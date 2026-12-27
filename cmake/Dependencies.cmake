@@ -1,9 +1,42 @@
 # Third-party dependencies. See docs/adr/0003-test-framework.md (GoogleTest),
 # docs/adr/0004-json-library.md (nlohmann_json) and
 # docs/adr/0005-sqlite-persistence.md (SQLite) before changing pins or sources.
+# OpenSSL 3 comes from ADR 0007 (accepted 2026-12-27): the panel's TLS.
 include_guard(GLOBAL)
 
 include(FetchContent)
+
+# OpenSSL 3 for the panel's TLS (ADR 0007). Homebrew keeps openssl@3 keg-only
+# and may also carry OpenSSL 4, so an Apple host is pointed at the brew prefix
+# before the search; a version 4 hit is refused. Windows gets it from the
+# vcpkg manifest, Linux from the distribution's libssl-dev.
+if(NOT DEFINED OPENSSL_ROOT_DIR AND APPLE)
+    execute_process(
+        COMMAND brew --prefix openssl@3
+        OUTPUT_VARIABLE _gatekeeper_brew_openssl
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _gatekeeper_brew_result
+    )
+    if(_gatekeeper_brew_result EQUAL 0 AND EXISTS "${_gatekeeper_brew_openssl}")
+        set(OPENSSL_ROOT_DIR "${_gatekeeper_brew_openssl}" CACHE PATH "OpenSSL 3 prefix from Homebrew")
+    endif()
+endif()
+
+if(DEFINED OPENSSL_ROOT_DIR AND NOT DEFINED OPENSSL_INCLUDE_DIR)
+    # The Homebrew prefix may carry headers of an unversioned "openssl"
+    # formula (OpenSSL 4 on hosts that have it), which the plain prefix
+    # search would mix with the OpenSSL 3 libraries. Pin the headers to the
+    # same root ADR 0007 pins the libraries to.
+    set(OPENSSL_INCLUDE_DIR "${OPENSSL_ROOT_DIR}/include" CACHE PATH "OpenSSL headers pinned to OPENSSL_ROOT_DIR")
+endif()
+
+find_package(OpenSSL 3 REQUIRED)
+if(OPENSSL_VERSION VERSION_GREATER_EQUAL 4)
+    message(FATAL_ERROR
+        "OpenSSL ${OPENSSL_VERSION} found; ADR 0007 pins OpenSSL 3.x. "
+        "Point OPENSSL_ROOT_DIR at an OpenSSL 3 prefix.")
+endif()
 
 set(FETCHCONTENT_QUIET OFF)
 
