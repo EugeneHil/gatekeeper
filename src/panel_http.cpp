@@ -203,6 +203,9 @@ std::string http_response(const HttpResponse& response) {
   std::string rendered;
   rendered.reserve(response.body.size() + 128);
   rendered += "HTTP/1.1 " + std::to_string(response.status) + " " + response.reason + "\r\n";
+  for (const auto& [name, value] : response.headers) {
+    rendered += name + ": " + value + "\r\n";
+  }
   rendered += "Content-Type: " + response.content_type + "\r\n";
   rendered += "Content-Length: " + std::to_string(response.body.size()) + "\r\n";
   rendered += "Connection: close\r\n\r\n";

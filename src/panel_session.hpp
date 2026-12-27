@@ -40,6 +40,10 @@ class SessionManager {
   // Ends the session. True when there was one to end.
   bool end();
 
+  // Moves the expiry clock; the sessions are empty at wiring time, so this
+  // is only for a host that injects its clock after construction.
+  void set_clock(std::function<std::chrono::steady_clock::time_point()> now) { now_ = std::move(now); }
+
   // True when |session_token| is the open, unexpired session's token.
   [[nodiscard]] bool session_is_valid(const std::string& session_token) const;
 

@@ -30,12 +30,14 @@ enum class HttpParseStatus : std::uint8_t { kOk, kMalformed, kTooLarge };
 // panel answers it with 413. kMalformed is everything else, answered 400.
 HttpParseStatus parse_http_request(const std::string& raw, HttpRequest& out, std::string& error);
 
-// One rendered answer: status line, headers, body.
+// One rendered answer: status line, headers, body. |headers| carries the
+// extras a route adds (Set-Cookie, Location) in its own order.
 struct HttpResponse {
   int status = 200;
   std::string reason = "OK";
   std::string content_type;
   std::string body;
+  std::vector<std::pair<std::string, std::string>> headers;
 };
 
 // Renders one response with a status line, Content-Type, Content-Length and
