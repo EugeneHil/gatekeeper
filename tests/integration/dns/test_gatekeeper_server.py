@@ -184,9 +184,10 @@ class GatekeeperServerTests(unittest.TestCase):
                      "policy": {"version": 1, "rules": [{"domain": "later.test", "action": "block"}]}},
                 ])
                 config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
+                service_log = os.path.join(lab.workdir, "service.log")
                 service = subprocess.Popen(
                     [BIN, "serve", "--config", config],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=open(service_log, "w"),
                 )
                 try:
                     deadline = time.monotonic() + 15
@@ -202,7 +203,13 @@ class GatekeeperServerTests(unittest.TestCase):
                     def diagnose():
                         log = lab.read_log("resolver.log")
                         stats = lab.control_command(lab.resolver_conf, "stats_noreset").stdout
-                        return "\n--- resolver log tail ---\n%s\n--- stats ---\n%s" % (
+                        try:
+                            with open(service_log, encoding="utf-8", errors="replace") as source:
+                                service_output = source.read()
+                        except OSError:
+                            service_output = "not readable"
+                        return "\n--- service ---\n%s\n--- resolver log tail ---\n%s\n--- stats ---\n%s" % (
+                            service_output[-1500:],
                             "\n".join(log.splitlines()[-40:]),
                             "\n".join(line for line in stats.splitlines()
                                        if "rpz" in line or "view" in line))
