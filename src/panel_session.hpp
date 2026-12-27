@@ -17,6 +17,13 @@ namespace gatekeeper {
 // injected clock so tests can drive it; the lifetime is half an hour.
 constexpr std::chrono::seconds kSessionLifetime{1800};
 
+// The tokens one session carries: the cookie's session token and the CSRF
+// token the forms echo back.
+struct SessionTokens {
+  std::string session;
+  std::string csrf;
+};
+
 class SessionManager {
  public:
   // |now| supplies the current time; the default reads the steady clock.
@@ -26,10 +33,9 @@ class SessionManager {
   SessionManager(const SessionManager&) = delete;
   SessionManager& operator=(const SessionManager&) = delete;
 
-  // Creates the session, replacing any existing one. |session_token| and
-  // |csrf_token| are hex strings. False with |error| when the random source
-  // fails.
-  bool start(std::string& session_token, std::string& csrf_token, std::string& error);
+  // Creates the session, replacing any existing one. The tokens are hex
+  // strings. False with |error| when the random source fails.
+  bool start(SessionTokens& tokens, std::string& error);
 
   // Ends the session. True when there was one to end.
   bool end();
@@ -50,7 +56,7 @@ class SessionManager {
   std::function<std::chrono::steady_clock::time_point()> now_;
   std::string session_token_;
   std::string csrf_token_;
-  std::chrono::steady_clock::time_point expires_at_{};
+  std::chrono::steady_clock::time_point expires_at_;
 };
 
 }  // namespace gatekeeper

@@ -2,19 +2,23 @@
 
 #include <openssl/crypto.h>
 
+#include <array>
+
 namespace gatekeeper {
 namespace {
 
 constexpr std::size_t kTokenBytes = 32;  // 256 bits, hex-encoded to 64 chars
 
 [[nodiscard]] std::string to_hex(const std::string& bytes) {
-  static const char kDigits[] = "0123456789abcdef";
+  static constexpr std::array<char, 16> kDigits = {
+      '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+  };
   std::string hex;
   hex.reserve(bytes.size() * 2);
   for (const char c : bytes) {
-    const auto value = static_cast<unsigned char>(c);
-    hex.push_back(kDigits[value >> 4]);
-    hex.push_back(kDigits[value & 0x0f]);
+    const auto value = static_cast<unsigned int>(static_cast<unsigned char>(c));
+    hex.push_back(kDigits[value / 16U]);
+    hex.push_back(kDigits[value % 16U]);
   }
   return hex;
 }
@@ -33,8 +37,7 @@ constexpr std::size_t kTokenBytes = 32;  // 256 bits, hex-encoded to 64 chars
 SessionManager::SessionManager(std::function<std::chrono::steady_clock::time_point()> now)
     : now_(std::move(now)) {}
 
-bool SessionManager::start(std::string& session_token, std::string& csrf_token,
-                           std::string& error) {
+bool SessionManager::start(SessionTokens& tokens, std::string& error) {
   std::string session_bytes;
   std::string csrf_bytes;
   if (!random_bytes(kTokenBytes, session_bytes, error)) {
@@ -46,8 +49,8 @@ bool SessionManager::start(std::string& session_token, std::string& csrf_token,
   session_token_ = to_hex(session_bytes);
   csrf_token_ = to_hex(csrf_bytes);
   expires_at_ = now_() + kSessionLifetime;
-  session_token = session_token_;
-  csrf_token = csrf_token_;
+  tokens.session = session_token_;
+  tokens.csrf = csrf_token_;
   error.clear();
   return true;
 }
