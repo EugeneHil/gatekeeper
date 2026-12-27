@@ -24,6 +24,46 @@ bool optional_int(const nlohmann::json& document, const char* key, int fallback,
 
 }  // namespace
 
+namespace {
+
+// The optional "panel" section (ADR 0007): bind, port, state directory; the
+// service's database, policy source and audit trail are shared with it.
+bool parse_panel(const nlohmann::json& document, ServiceConfig& config, std::string& error) {
+  const auto panel = document.find("panel");
+  if (panel == document.end() || panel->is_null()) {
+    return true;  // the panel is off without a section
+  }
+  if (!panel->is_object()) {
+    error = R"("panel" must be an object when present)";
+    return false;
+  }
+  const auto bind = panel->find("bind");
+  if (bind == panel->end() || !bind->is_string() || bind->get<std::string>().empty()) {
+    error = R"(the panel section needs a non-empty string "bind")";
+    return false;
+  }
+  config.panel.bind_address = bind->get<std::string>();
+  if (!optional_int(*panel, "port", 9444, config.panel.port, error)) {
+    return false;
+  }
+  if (config.panel.port <= 0 || config.panel.port > 65535) {
+    error = R"("panel"."port" must be a TCP port)";
+    return false;
+  }
+  const auto state = panel->find("stateDir");
+  if (state == panel->end() || !state->is_string() || state->get<std::string>().empty()) {
+    error = R"(the panel section needs a non-empty string "stateDir")";
+    return false;
+  }
+  config.panel.state_dir = state->get<std::string>();
+  config.panel.database_path = config.database_path;
+  config.panel.policy_source_path = config.policy_source_path;
+  config.panel.audit_path = config.audit_path;
+  return true;
+}
+
+}  // namespace
+
 std::shared_ptr<ServiceConfig> ServiceConfig::from_json(const std::string& json,
                                                         std::string& error) {
   nlohmann::json document;
@@ -65,6 +105,9 @@ std::shared_ptr<ServiceConfig> ServiceConfig::from_json(const std::string& json,
   }
   if (config->poll_seconds <= 0) {
     error = R"("pollSeconds" must be positive)";
+    return nullptr;
+  }
+  if (!parse_panel(document, *config, error)) {
     return nullptr;
   }
   const auto resolver = document.find("resolver");

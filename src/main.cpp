@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "panel_server.hpp"
 #include "policy.hpp"
 #include "policy_store.hpp"
 #include "process.hpp"
@@ -246,6 +247,29 @@ int serve(const std::string& config_path) {
   std::fputs(error.c_str(), stderr);
   std::fputs("\nservice running\n", stdout);
   std::fflush(stdout);
+
+  // The panel (ADR 0007) shares the service's poll loop: its connections
+  // advance on the same ticks, one step at a time, so the daemon stays
+  // single-threaded. An operator edit applies through server.poll().
+  std::unique_ptr<gatekeeper::PanelServer> panel;
+  if (!config->panel.bind_address.empty()) {
+    gatekeeper::PanelCallbacks panel_callbacks;
+    panel_callbacks.on_policy_change = [&server](std::string& poll_error) {
+      return server.poll(poll_error);
+    };
+    panel_callbacks.on_provisioned_password = [](const std::string& password) {
+      std::fprintf(stderr, "panel: the initial operator password is %s\n", password.c_str());
+    };
+    panel = std::make_unique<gatekeeper::PanelServer>(config->panel, panel_callbacks);
+    if (!panel->start(error)) {
+      std::fprintf(stderr, "the panel cannot start: %s\n", error.c_str());
+      std::string shutdown_error;
+      (void)server.shutdown(shutdown_error);
+      return 1;
+    }
+    std::fputs(("panel running on " + panel->bound() + "\n").c_str(), stdout);
+    std::fflush(stdout);
+  }
 #ifdef _WIN32
   SetConsoleCtrlHandler(console_ctrl, TRUE);
 #else
@@ -254,10 +278,26 @@ int serve(const std::string& config_path) {
 #endif
   while (!g_stop) {
     std::this_thread::sleep_for(std::chrono::seconds(config->poll_seconds));
+    if (panel != nullptr) {
+      // A few panel ticks between service ticks keep the panel responsive
+      // without threads.
+      for (int tick = 0; tick < 10 && !g_stop; ++tick) {
+        std::string panel_error;
+        if (!panel->poll(panel_error)) {
+          std::fprintf(stderr, "panel: %s\n", panel_error.c_str());
+        }
+      }
+    }
     if (server.poll(error)) {
       continue;
     }
     std::fprintf(stderr, "poll: %s\n", error.c_str());
+  }
+  if (panel != nullptr) {
+    std::string panel_error;
+    if (!panel->shutdown(panel_error)) {
+      std::fprintf(stderr, "panel shutdown: %s\n", panel_error.c_str());
+    }
   }
   if (!server.shutdown(error)) {
     std::fprintf(stderr, "shutdown: %s\n", error.c_str());
