@@ -202,13 +202,24 @@ HttpParseStatus parse_http_request(const std::string& raw, HttpRequest& out, std
 std::string http_response(const HttpResponse& response) {
   std::string rendered;
   rendered.reserve(response.body.size() + 128);
-  rendered += "HTTP/1.1 " + std::to_string(response.status) + " " + response.reason + "\r\n";
+  rendered += "HTTP/1.1 ";
+  rendered += std::to_string(response.status);
+  rendered += ' ';
+  rendered += response.reason;
+  rendered += "\r\n";
   for (const auto& [name, value] : response.headers) {
-    rendered += name + ": " + value + "\r\n";
+    rendered += name;
+    rendered += ": ";
+    rendered += value;
+    rendered += "\r\n";
   }
-  rendered += "Content-Type: " + response.content_type + "\r\n";
-  rendered += "Content-Length: " + std::to_string(response.body.size()) + "\r\n";
-  rendered += "Connection: close\r\n\r\n";
+  rendered += "Content-Type: ";
+  rendered += response.content_type;
+  rendered += "\r\nContent-Length: ";
+  rendered += std::to_string(response.body.size());
+  rendered += "\r\n";
+  rendered += "Connection: close\r\n";
+  rendered += "\r\n";
   rendered += response.body;
   return rendered;
 }

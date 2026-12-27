@@ -110,7 +110,16 @@ class PanelServer {
 
   // Closes the TLS layer and the socket of one connection. Best effort: a
   // half-open connection is dropped, not waited on.
-  void close_connection(Connection& connection);
+  enum class ReadVerdict : std::uint8_t { kWaiting, kResponding, kFailed };
+
+  // One stage of a connection's progress; each returns "drop the connection".
+  [[nodiscard]] static bool drive_handshake(Connection& connection);
+  [[nodiscard]] bool drive_reading(Connection& connection, bool readable);
+  [[nodiscard]] static bool drive_writing(Connection& connection);
+  // Decides what the accumulated input means: wait for more, answer now, or
+  // give up on the connection.
+  [[nodiscard]] ReadVerdict consume_input(Connection& connection);
+  static void close_connection(Connection& connection);
   bool provision_operator_password(std::string& error);
   bool bind_listener(std::string& error);
   void accept_new_connections();
@@ -125,14 +134,14 @@ class PanelServer {
   HttpResponse status_json();
   HttpResponse policy_page();
   HttpResponse policy_submit(const HttpRequest& request);
-  HttpResponse counters_json();
-  HttpResponse audit_json();
+  [[nodiscard]] HttpResponse counters_json() const;
+  [[nodiscard]] HttpResponse audit_json() const;
   // Helpers shared by the handlers.
-  [[nodiscard]] std::string session_cookie(const HttpRequest& request) const;
-  [[nodiscard]] std::string form_field(const HttpRequest& request, const char* name) const;
-  HttpResponse error_response(int status, const std::string& reason, const std::string& detail);
+  [[nodiscard]] static std::string session_cookie(const HttpRequest& request);
+  [[nodiscard]] static std::string form_field(const HttpRequest& request, const char* name);
+  static HttpResponse error_response(int status, const std::string& detail);
   void audit(const std::string& event,
-             std::initializer_list<std::pair<const char*, const char*>> fields);
+             std::initializer_list<std::pair<const char*, const char*>> fields) const;
 
   PanelOptions options_;
   PanelCallbacks callbacks_;

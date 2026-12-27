@@ -3,14 +3,13 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 
 #include "audit_log.hpp"
 #include "fs_util.hpp"
@@ -23,17 +22,18 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 #else
-#include <csignal>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <csignal>
 #endif
 
 namespace fs = std::filesystem;
-using json = nlohmann::json;
+using nlohmann::json;
 
 namespace gatekeeper {
 namespace {
@@ -50,16 +50,16 @@ void close_fd(SocketFd fd) { close(fd); }
 
 // One panel connection costs ten seconds: a client that stalls past its
 // deadline is dropped, not waited on.
-constexpr auto kConnectionBudget = std::chrono::seconds(10);
+constexpr std::chrono::seconds kConnectionBudget{10};
 // The head alone is bounded; beyond it the request is refused before any
 // body byte is buffered.
-constexpr std::size_t kMaxHeadBytes = 40 * 1024;
-constexpr std::size_t kMaxBodyBytes = 256 * 1024;  // the HTTP subset's bound
+constexpr std::size_t kMaxHeadBytes = 40960;
+constexpr std::size_t kMaxBodyBytes = 262144;  // the HTTP subset's bound
 constexpr std::size_t kMaxConnections = 8;
 constexpr int kPollTimeoutMs = 200;
 constexpr std::size_t kLoginTokenSeconds = 300;  // the pre-session token's life
 constexpr std::size_t kAuditTailEntries = 50;
-constexpr std::size_t kAuditTailBytes = 64 * 1024;
+constexpr std::size_t kAuditTailBytes = 65536;
 constexpr std::size_t kMaxFormFields = 64;
 constexpr std::size_t kMaxFormFieldBytes = 4096;
 
@@ -69,6 +69,8 @@ struct SocketLibrary {
 #ifdef _WIN32
     WSADATA data{};
     started_ = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+#else
+    started_ = true;
 #endif
   }
   ~SocketLibrary() {
@@ -78,18 +80,10 @@ struct SocketLibrary {
     }
 #endif
   }
-  bool ok() const {
-#ifdef _WIN32
-    return started_;
-#else
-    return true;
-#endif
-  }
+  [[nodiscard]] bool ok() const { return started_; }
 
  private:
-#ifdef _WIN32
   bool started_ = false;
-#endif
 };
 
 void set_non_blocking(SocketFd fd) {
@@ -98,7 +92,8 @@ void set_non_blocking(SocketFd fd) {
   ioctlsocket(fd, FIONBIO, &mode);
 #else
   const int flags = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  const auto open_flags = static_cast<unsigned int>(flags) | static_cast<unsigned int>(O_NONBLOCK);
+  fcntl(fd, F_SETFL, static_cast<int>(open_flags));
 #endif
 }
 
@@ -208,24 +203,59 @@ void set_non_blocking(SocketFd fd) {
   return fields;
 }
 
-HttpResponse simple_page(int status, const std::string& reason, const std::string& title,
-                         const std::string& body_html, const std::string& csrf_token) {
-  std::string chrome =
-      "<p><a href=\"/status\">status</a> <a href=\"/policy\">policy</a> "
-      "<a href=\"/counters\">counters</a> <a href=\"/audit\">audit</a>";
-  if (!csrf_token.empty()) {
-    chrome += " <form method=\"post\" action=\"/logout\" style=\"display:inline\">"
-              "<input type=\"hidden\" name=\"csrf\" value=\"" +
-              html_escape(csrf_token) + "\"><input type=\"submit\" value=\"Sign out\"></form>";
+// The reason phrase of the statuses the panel answers with.
+const char* reason_for(int status) {
+  switch (status) {
+    case 200:
+      return "OK";
+    case 303:
+      return "See Other";
+    case 400:
+      return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 403:
+      return "Forbidden";
+    case 404:
+      return "Not Found";
+    case 405:
+      return "Method Not Allowed";
+    case 409:
+      return "Conflict";
+    case 413:
+      return "Payload Too Large";
+    default:
+      return "Internal Server Error";
   }
-  chrome += "</p>";
+}
+
+// One HTML page the panel renders: the status, the title, the page's own
+// markup and the CSRF token for the chrome's sign-out form.
+struct PanelPage {
+  int status = 200;
+  std::string title;
+  std::string body_html;
+  std::string csrf_token;
+};
+
+HttpResponse simple_page(const PanelPage& page) {
+  std::string chrome = R"html(<p><a href="/status">status</a> <a href="/policy">policy</a> )html"
+                       R"html(<a href="/counters">counters</a> <a href="/audit">audit</a>)html";
+  if (!page.csrf_token.empty()) {
+    chrome += R"html( <form method="post" action="/logout" style="display:inline">)html"
+              R"html(<input type="hidden" name="csrf" value=")html" +
+              html_escape(page.csrf_token) +
+              R"html("><input type="submit" value="Sign out"></form>)html";
+  }
+  chrome += R"html(</p>)html";
   HttpResponse response;
-  response.status = status;
-  response.reason = reason;
+  response.status = page.status;
+  response.reason = reason_for(page.status);
   response.content_type = "text/html";
-  response.body = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Gatekeeper - " +
-                  title + "</title></head><body><h1>" + title + "</h1>" + body_html + chrome +
-                  "</body></html>";
+  response.body =
+      R"html(<!doctype html><html><head><meta charset="utf-8"><title>Gatekeeper - )html" +
+      page.title + R"html(</title></head><body><h1>)html" + page.title + R"html(</h1>)html" +
+      page.body_html + chrome + R"html(</body></html>)html";
   return response;
 }
 
@@ -238,16 +268,13 @@ HttpResponse json_response(int status, const std::string& reason, const std::str
   return response;
 }
 
-HttpResponse redirect_to(const std::string& target, const std::string& set_cookie) {
+HttpResponse redirect_to(const std::string& target) {
   HttpResponse response;
   response.status = 303;
-  response.reason = "See Other";
+  response.reason = reason_for(303);
   response.content_type = "text/html";
   response.body = "";
   response.headers.emplace_back("Location", target);
-  if (!set_cookie.empty()) {
-    response.headers.emplace_back("Set-Cookie", set_cookie);
-  }
   return response;
 }
 
@@ -296,19 +323,23 @@ HttpResponse redirect_to(const std::string& target, const std::string& set_cooki
   return lines;
 }
 
-// The content length the head announces, and whether the head is complete.
-// |too_large| marks a length beyond the bound the subset accepts; the panel
-// refuses such a request before buffering any body byte. False means the
-// head itself is malformed.
-[[nodiscard]] bool peek_content_length(const std::string& input, std::size_t& content_length,
-                                       bool& seen, bool& too_large, bool& head_complete) {
-  seen = false;
-  too_large = false;
-  content_length = 0;
+// What the head of a request announces while only part of it has arrived.
+struct HeadPeek {
+  bool complete = false;     // the head's terminator arrived
+  bool malformed = false;    // the head cannot be trusted at all
+  bool too_large = false;    // an announced body beyond the bound
+  bool length_seen = false;  // a Content-Length header was present
+  std::size_t content_length = 0;
+};
+
+// Reads the content length out of the head. The panel refuses a body beyond
+// the bound before buffering any body byte.
+[[nodiscard]] HeadPeek peek_head(const std::string& input) {
+  HeadPeek peek;
   const std::size_t head_end = input.find("\r\n\r\n");
-  head_complete = head_end != std::string::npos;
-  if (!head_complete) {
-    return true;  // still arriving; the head bound is checked by the caller
+  peek.complete = head_end != std::string::npos;
+  if (!peek.complete) {
+    return peek;  // still arriving; the head bound is checked by the caller
   }
   std::size_t position = 0;
   while (true) {
@@ -335,17 +366,18 @@ HttpResponse redirect_to(const std::string& target, const std::string& set_cooki
     }
     const std::string value = line.substr(first);
     if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos) {
-      return false;  // malformed: the full parse reports it
+      peek.malformed = true;  // the full parse reports it
+      return peek;
     }
     const unsigned long long parsed = std::stoull(value);
     if (parsed > kMaxBodyBytes) {
-      too_large = true;
-      return true;
+      peek.too_large = true;
+      return peek;
     }
-    content_length = static_cast<std::size_t>(parsed);
-    seen = true;
+    peek.content_length = static_cast<std::size_t>(parsed);
+    peek.length_seen = true;
   }
-  return true;
+  return peek;
 }
 
 }  // namespace
@@ -361,17 +393,31 @@ PanelServer::PanelServer(PanelOptions options, PanelCallbacks callbacks)
   }
 }
 
-PanelServer::~PanelServer() {
-  std::string ignored;
-  shutdown(ignored);
+namespace {
+// A destructor has nowhere to report to; the connections and the listener
+// close on their own descriptors anyway, so a failure during teardown is
+// swallowed after it has been noted on stderr.
+void quiet_shutdown(PanelServer& server) noexcept {
+  try {
+    std::string error;
+    (void)server.shutdown(error);
+    if (!error.empty()) {
+      std::fprintf(stderr, "panel shutdown: %s\n", error.c_str());
+    }
+  } catch (...) {
+    std::fputs("panel shutdown: an unexpected error was ignored\n", stderr);
+  }
 }
+}  // namespace
+
+PanelServer::~PanelServer() { quiet_shutdown(*this); }
 
 bool PanelServer::start(std::string& error) {
   if (state_ == PanelState::kRunning) {
     error.clear();
     return true;
   }
-  static SocketLibrary socket_library;
+  const SocketLibrary socket_library;
   if (!socket_library.ok()) {
     error = "the socket library could not be initialized";
     state_ = PanelState::kFailed;
@@ -427,9 +473,13 @@ bool PanelServer::provision_operator_password(std::string& error) {
   // First run: the password is generated here, hashed at the accepted
   // iteration count, and shown to the operator once. Nothing plaintext
   // reaches the disk.
-  static constexpr char kAlphabet[] =
-      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  constexpr std::size_t kAlphabetSize = sizeof(kAlphabet) - 1;
+  static constexpr std::array kAlphabet{
+      'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p',
+      'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'A', 'B', 'C', 'D', 'E', 'F',
+      'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V',
+      'W', 'X', 'Y', 'Z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+  };
+  constexpr std::size_t kAlphabetSize = kAlphabet.size();
   constexpr std::size_t kPasswordLength = 24;
   std::string password;
   password.reserve(kPasswordLength);
@@ -489,8 +539,7 @@ bool PanelServer::bind_listener(std::string& error) {
   bind_address.sin_port = htons(static_cast<std::uint16_t>(options_.port));
   bind_address.sin_addr = address;
   if (bind(fd, reinterpret_cast<const sockaddr*>(&bind_address), sizeof(bind_address)) != 0) {
-    error = "the panel cannot bind " + options_.bind_address + ":" +
-            std::to_string(options_.port) +
+    error = "the panel cannot bind " + options_.bind_address + ":" + std::to_string(options_.port) +
             " - the interface is absent or the port is taken; refusing to fall back to a "
             "wildcard (" +
             errno_message() + ")";
@@ -523,7 +572,7 @@ bool PanelServer::poll(std::string& error) {
   // may arrive, writable where an answer waits.
   std::vector<pollfd> fds;
   std::vector<std::size_t> index_by_fd;
-  const SocketFd listener_fd = static_cast<SocketFd>(listener_);
+  const auto listener_fd = static_cast<SocketFd>(listener_);
   fds.push_back({listener_fd, POLLIN, 0});
   index_by_fd.push_back(static_cast<std::size_t>(-1));
   for (std::size_t i = 0; i < connections_.size(); ++i) {
@@ -545,20 +594,22 @@ bool PanelServer::poll(std::string& error) {
   const auto now = callbacks_.now();
   std::vector<std::size_t> to_drop;
   for (std::size_t f = 1; f < fds.size(); ++f) {
-    const short revents = fds[f].revents;
-    if (revents == 0) {
+    const auto revents = static_cast<unsigned int>(fds[f].revents);
+    if (revents == 0U) {
       continue;
     }
     const std::size_t index = index_by_fd[f];
     if (index == static_cast<std::size_t>(-1) || index >= connections_.size()) {
       continue;
     }
-    if ((revents & (POLLERR | POLLNVAL)) != 0) {
+    const auto error_events =
+        static_cast<unsigned int>(POLLERR) | static_cast<unsigned int>(POLLNVAL);
+    if ((revents & error_events) != 0U) {
       to_drop.push_back(index);
       continue;
     }
-    const bool readable = (revents & POLLIN) != 0;
-    const bool writable = (revents & POLLOUT) != 0;
+    const bool readable = (revents & static_cast<unsigned int>(POLLIN)) != 0U;
+    const bool writable = (revents & static_cast<unsigned int>(POLLOUT)) != 0U;
     bool failed = false;
     drive_connection(*connections_[index], readable, writable, failed);
     if (failed || connections_[index]->deadline < now) {
@@ -601,91 +652,99 @@ void PanelServer::accept_new_connections() {
   }
 }
 
+bool PanelServer::drive_handshake(Connection& connection) {
+  const int rc = SSL_accept(connection.ssl.get());
+  if (rc == 1) {
+    connection.stage = Connection::Stage::kReading;
+    return false;
+  }
+  // A plain-HTTP or broken client: drop, never crash. A stalled handshake
+  // keeps its connection until the deadline.
+  const int reason = SSL_get_error(connection.ssl.get(), rc);
+  return reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE;
+}
+
+bool PanelServer::drive_reading(Connection& connection, bool readable) {
+  if (!readable) {
+    return false;
+  }
+  const std::array<char, 16384> buffer{};
+  while (true) {
+    const int got = SSL_read(connection.ssl.get(), const_cast<char*>(buffer.data()),
+                             static_cast<int>(buffer.size()));
+    if (got > 0) {
+      connection.input.append(buffer.data(), static_cast<std::size_t>(got));
+      const ReadVerdict verdict = consume_input(connection);
+      if (verdict == ReadVerdict::kWaiting) {
+        continue;
+      }
+      return verdict == ReadVerdict::kFailed;
+    }
+    // Clean EOF or a protocol error: nothing more to read.
+    const int reason = SSL_get_error(connection.ssl.get(), got);
+    return reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE;
+  }
+}
+
+bool PanelServer::drive_writing(Connection& connection) {
+  while (connection.sent < connection.output.size()) {
+    const int put = SSL_write(connection.ssl.get(), connection.output.data() + connection.sent,
+                              static_cast<int>(connection.output.size() - connection.sent));
+    if (put > 0) {
+      connection.sent += static_cast<std::size_t>(put);
+      continue;
+    }
+    const int reason = SSL_get_error(connection.ssl.get(), put);
+    return reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE;
+  }
+  SSL_shutdown(connection.ssl.get());
+  return true;  // done: the answer is out, close the connection
+}
+
+PanelServer::ReadVerdict PanelServer::consume_input(Connection& connection) {
+  // Refuse before buffering a body that cannot be accepted.
+  const HeadPeek peek = peek_head(connection.input);
+  if (peek.malformed) {
+    connection.output = http_response(error_response(400, "the request head is not readable"));
+    connection.stage = Connection::Stage::kWriting;
+    return ReadVerdict::kResponding;
+  }
+  if (peek.too_large) {
+    connection.output =
+        http_response(error_response(413, "the body exceeds what the panel accepts"));
+    connection.stage = Connection::Stage::kWriting;
+    return ReadVerdict::kResponding;
+  }
+  if (!peek.complete) {
+    if (connection.input.size() > kMaxHeadBytes) {
+      connection.output = http_response(error_response(400, "the head exceeds the limit"));
+      connection.stage = Connection::Stage::kWriting;
+      return ReadVerdict::kResponding;
+    }
+    return ReadVerdict::kWaiting;
+  }
+  const std::size_t head_end = connection.input.find("\r\n\r\n");
+  if (peek.length_seen && connection.input.size() < head_end + 4 + peek.content_length) {
+    return ReadVerdict::kWaiting;  // the body is still on its way
+  }
+  handle_request(connection);
+  return ReadVerdict::kResponding;
+}
+
 void PanelServer::drive_connection(Connection& connection, bool readable, bool writable,
                                    bool& failed) {
   failed = false;
   (void)writable;  // the write stage is driven by the poll loop, not the flag
-  if (connection.stage == Connection::Stage::kHandshake) {
-    const int rc = SSL_accept(connection.ssl.get());
-    if (rc == 1) {
-      connection.stage = Connection::Stage::kReading;
-    } else {
-      const int reason = SSL_get_error(connection.ssl.get(), rc);
-      if (reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE) {
-        failed = true;  // a plain-HTTP or broken client: drop, never crash
-      }
-    }
-    return;
-  }
-
-  if (connection.stage == Connection::Stage::kReading) {
-    if (!readable) {
-      return;
-    }
-    char buffer[16384];
-    while (true) {
-      const int got = SSL_read(connection.ssl.get(), buffer, sizeof(buffer));
-      if (got > 0) {
-        connection.input.append(buffer, static_cast<std::size_t>(got));
-        // Refuse before buffering a body that cannot be accepted.
-        std::size_t content_length = 0;
-        bool seen = false;
-        bool too_large = false;
-        bool head_complete = false;
-        if (!peek_content_length(connection.input, content_length, seen, too_large,
-                                 head_complete)) {
-          connection.output = http_response(
-              error_response(400, "Bad Request", "the request head is not readable"));
-          connection.stage = Connection::Stage::kWriting;
-          return;
-        }
-        if (too_large) {
-          connection.output = http_response(
-              error_response(413, "Payload Too Large", "the body exceeds what the panel accepts"));
-          connection.stage = Connection::Stage::kWriting;
-          return;
-        }
-        if (!head_complete) {
-          if (connection.input.size() > kMaxHeadBytes) {
-            connection.output =
-                http_response(error_response(400, "Bad Request", "the head exceeds the limit"));
-            connection.stage = Connection::Stage::kWriting;
-            return;
-          }
-          continue;
-        }
-        const std::size_t head_end = connection.input.find("\r\n\r\n");
-        if (seen && connection.input.size() < head_end + 4 + content_length) {
-          continue;  // the body is still on its way
-        }
-        handle_request(connection);
-        return;
-      }
-      const int reason = SSL_get_error(connection.ssl.get(), got);
-      if (reason == SSL_ERROR_WANT_READ || reason == SSL_ERROR_WANT_WRITE) {
-        return;
-      }
-      failed = true;  // clean EOF or a protocol error: nothing more to read
-      return;
-    }
-  }
-
-  if (connection.stage == Connection::Stage::kWriting) {
-    while (connection.sent < connection.output.size()) {
-      const int put = SSL_write(connection.ssl.get(), connection.output.data() + connection.sent,
-                                static_cast<int>(connection.output.size() - connection.sent));
-      if (put > 0) {
-        connection.sent += static_cast<std::size_t>(put);
-        continue;
-      }
-      const int reason = SSL_get_error(connection.ssl.get(), put);
-      if (reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE) {
-        failed = true;
-      }
-      return;
-    }
-    SSL_shutdown(connection.ssl.get());
-    failed = true;  // done: the answer is out, close the connection
+  switch (connection.stage) {
+    case Connection::Stage::kHandshake:
+      failed = drive_handshake(connection);
+      break;
+    case Connection::Stage::kReading:
+      failed = drive_reading(connection, readable);
+      break;
+    case Connection::Stage::kWriting:
+      failed = drive_writing(connection);
+      break;
   }
 }
 
@@ -713,12 +772,12 @@ void PanelServer::handle_request(Connection& connection) {
   HttpRequest request;
   const HttpParseStatus status = parse_http_request(connection.input, request, parse_error);
   if (status == HttpParseStatus::kTooLarge) {
-    connection.output = http_response(error_response(413, "Payload Too Large", parse_error));
+    connection.output = http_response(error_response(413, parse_error));
     connection.stage = Connection::Stage::kWriting;
     return;
   }
   if (status != HttpParseStatus::kOk) {
-    connection.output = http_response(error_response(400, "Bad Request", parse_error));
+    connection.output = http_response(error_response(400, parse_error));
     connection.stage = Connection::Stage::kWriting;
     return;
   }
@@ -734,7 +793,7 @@ void PanelServer::handle_request(Connection& connection) {
   connection.stage = Connection::Stage::kWriting;
 }
 
-std::string PanelServer::session_cookie(const HttpRequest& request) const {
+std::string PanelServer::session_cookie(const HttpRequest& request) {
   const std::string header = request.header("cookie");
   const std::string want = "gk_session=";
   std::size_t position = 0;
@@ -748,7 +807,7 @@ std::string PanelServer::session_cookie(const HttpRequest& request) const {
   return {};
 }
 
-std::string PanelServer::form_field(const HttpRequest& request, const char* name) const {
+std::string PanelServer::form_field(const HttpRequest& request, const char* name) {
   bool ok = false;
   for (const auto& [field, value] : parse_form(request.body, ok)) {
     if (field == name) {
@@ -758,9 +817,12 @@ std::string PanelServer::form_field(const HttpRequest& request, const char* name
   return {};
 }
 
-HttpResponse PanelServer::error_response(int status, const std::string& reason,
-                                         const std::string& detail) {
-  return simple_page(status, reason, reason, "<p>" + html_escape(detail) + "</p>", "");
+HttpResponse PanelServer::error_response(int status, const std::string& detail) {
+  PanelPage page;
+  page.status = status;
+  page.title = reason_for(status);
+  page.body_html = "<p>" + html_escape(detail) + "</p>";
+  return simple_page(page);
 }
 
 HttpResponse PanelServer::login_page() {
@@ -769,27 +831,28 @@ HttpResponse PanelServer::login_page() {
   std::string error;
   std::string bytes;
   if (!random_bytes(32, bytes, error)) {
-    return error_response(500, "Internal Server Error", "the random source failed");
+    return error_response(500, "the random source failed");
   }
-  static constexpr char kDigits[] = "0123456789abcdef";
   std::string token;
   token.reserve(64);
   for (const char byte : bytes) {
     const auto value = static_cast<unsigned int>(static_cast<unsigned char>(byte));
-    token.push_back(kDigits[value / 16U]);
-    token.push_back(kDigits[value % 16U]);
+    token.push_back("0123456789abcdef"[value / 16U]);
+    token.push_back("0123456789abcdef"[value % 16U]);
   }
   pending_login_token_ = token;
   pending_login_expires_ = callbacks_.now() + std::chrono::seconds(kLoginTokenSeconds);
 
-  HttpResponse response = simple_page(
-      200, "OK", "Sign in",
-      "<form method=\"post\" action=\"/login\">"
-      "<input type=\"hidden\" name=\"token\" value=\"" +
-          token +
-          "\"><label>Operator password<input type=\"password\" name=\"password\"></label>"
-          "<input type=\"submit\" value=\"Sign in\"></form>",
-      "");
+  PanelPage page;
+  page.status = 200;
+  page.title = "Sign in";
+  page.body_html =
+      R"html(<form method="post" action="/login">)html"
+      R"html(<input type="hidden" name="token" value=")html" +
+      token +
+      R"html("><label>Operator password<input type="password" name="password"></label>)html"
+      R"html(<input type="submit" value="Sign in"></form>)html";
+  HttpResponse response = simple_page(page);
   response.headers.emplace_back(
       "Set-Cookie", "gk_login=" + token + "; HttpOnly; SameSite=Strict; Secure; Path=/login");
   return response;
@@ -819,18 +882,18 @@ HttpResponse PanelServer::login_submit(const HttpRequest& request) {
   std::string verify_error;
   if (!token_ok || !verify_operator_password(password, credential, verify_error)) {
     audit("panel.login", {{"outcome", "refused"}});
-    return error_response(401, "Unauthorized", "the password or the login token is wrong");
+    return error_response(401, "the password or the login token is wrong");
   }
 
   SessionTokens tokens;
   std::string error;
   if (!sessions_.start(tokens, error)) {
-    return error_response(500, "Internal Server Error", error);
+    return error_response(500, error);
   }
   audit("panel.login", {{"outcome", "accepted"}});
-  HttpResponse response = redirect_to("/status", "");
-  response.headers.emplace_back(
-      "Set-Cookie", "gk_session=" + tokens.session + "; HttpOnly; SameSite=Strict; Secure; "
+  HttpResponse response = redirect_to("/status");
+  response.headers.emplace_back("Set-Cookie", "gk_session=" + tokens.session +
+                                                  "; HttpOnly; SameSite=Strict; Secure; "
                                                   "Path=/; Max-Age=1800");
   response.headers.emplace_back(
       "Set-Cookie", "gk_login=; HttpOnly; SameSite=Strict; Secure; Path=/login; Max-Age=0");
@@ -841,7 +904,7 @@ HttpResponse PanelServer::logout_submit(const HttpRequest& request) {
   (void)request;  // the form carries the CSRF token, checked by dispatch
   sessions_.end();
   audit("panel.logout", {});
-  HttpResponse response = redirect_to("/login", "");
+  HttpResponse response = redirect_to("/login");
   response.headers.emplace_back(
       "Set-Cookie", "gk_session=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0");
   return response;
@@ -855,22 +918,23 @@ HttpResponse PanelServer::status_json() {
   body["bound"] = bound_;
   body["tls"] = true;
   body["policy_version"] = policy.version;
-  body["session_open"] = sessions_.csrf_token() != "";
+  body["session_open"] = !sessions_.csrf_token().empty();
   return json_response(200, "OK", body.dump());
 }
 
 HttpResponse PanelServer::policy_page() {
   std::string error;
   const PolicyRow policy = database_->latest_policy(error);
-  HttpResponse response = simple_page(
-      200, "OK", "Policy",
-      "<form method=\"post\" action=\"/policy\">"
-      "<input type=\"hidden\" name=\"csrf\" value=\"" +
-          sessions_.csrf_token() +
-          "\"><textarea name=\"policy\" rows=\"16\" cols=\"80\">" + html_escape(policy.json) +
-          "</textarea><input type=\"submit\" value=\"Apply\"></form>",
-      sessions_.csrf_token());
-  return response;
+  PanelPage page;
+  page.status = 200;
+  page.title = "Policy";
+  page.body_html =
+      R"html(<form method="post" action="/policy">)html"
+      R"html(<input type="hidden" name="csrf" value=")html" +
+      sessions_.csrf_token() + R"html("><textarea name="policy" rows="16" cols="80">)html" +
+      html_escape(policy.json) + R"html(</textarea><input type="submit" value="Apply"></form>)html";
+  page.csrf_token = sessions_.csrf_token();
+  return simple_page(page);
 }
 
 HttpResponse PanelServer::policy_submit(const HttpRequest& request) {
@@ -879,36 +943,40 @@ HttpResponse PanelServer::policy_submit(const HttpRequest& request) {
   const auto policy = Policy::from_json(policy_text, parse_error);
   if (policy == nullptr) {
     audit("panel.policy_update", {{"outcome", "invalid"}});
-    return error_response(400, "Bad Request", "the policy is not valid: " + parse_error);
+    return error_response(400, "the policy is not valid: " + parse_error);
   }
   std::error_code ec;
   write_file_atomic(options_.policy_source_path, policy_text, ec);
   if (ec) {
     audit("panel.policy_update", {{"outcome", "store failed"}});
-    return error_response(500, "Internal Server Error",
-                          "the policy source could not be written: " + ec.message());
+    return error_response(500, "the policy source could not be written: " + ec.message());
   }
   std::string apply_error;
   if (callbacks_.on_policy_change == nullptr || !callbacks_.on_policy_change(apply_error)) {
     audit("panel.policy_update", {{"outcome", "refused"}});
-    return error_response(409, "Conflict", "the service refused the policy: " + apply_error);
+    return error_response(409, "the service refused the policy: " + apply_error);
   }
   audit("panel.policy_update", {{"outcome", "applied"}});
-  return simple_page(200, "OK", "Policy applied", "<p>The policy is in force.</p>",
-                     sessions_.csrf_token());
+  PanelPage page;
+  page.status = 200;
+  page.title = "Policy applied";
+  page.body_html = R"html(<p>The policy is in force.</p>)html";
+  page.csrf_token = sessions_.csrf_token();
+  return simple_page(page);
 }
 
-HttpResponse PanelServer::counters_json() {
+HttpResponse PanelServer::counters_json() const {
   std::string error;
   const std::vector<CounterRow> rows = database_->counters(error);
   json body = json::array();
   for (const CounterRow& row : rows) {
-    body.push_back({{"day", row.day}, {"allow", row.allow}, {"deny", row.deny}, {"error", row.error}});
+    body.push_back(
+        {{"day", row.day}, {"allow", row.allow}, {"deny", row.deny}, {"error", row.error}});
   }
   return json_response(200, "OK", body.dump());
 }
 
-HttpResponse PanelServer::audit_json() {
+HttpResponse PanelServer::audit_json() const {
   json body = json::array();
   for (const std::string& line : audit_tail(options_.audit_path)) {
     // Each line is one audit record; the trail is named-field only by
@@ -918,70 +986,85 @@ HttpResponse PanelServer::audit_json() {
   return json_response(200, "OK", body.dump());
 }
 
-HttpResponse PanelServer::dispatch(const HttpRequest& request) {
-  const bool authenticated = sessions_.session_is_valid(session_cookie(request));
+namespace {
+// One route: the exact target, the methods it speaks, and whether a
+// state-changing request needs the CSRF token.
+struct Route {
+  const char* target;
+  bool get;
+  bool post;
+  bool csrf_on_post;
+};
 
+constexpr std::array<Route, 6> kRoutes{
+    {
+        {"/login", true, true, false},
+        {"/logout", false, true, true},
+        {"/status", true, false, false},
+        {"/policy", true, true, true},
+        {"/counters", true, false, false},
+        {"/audit", true, false, false},
+    },
+};
+
+constexpr const Route* find_route(const std::string& target) {
+  for (const Route& route : kRoutes) {
+    if (target == route.target) {
+      return &route;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
+HttpResponse PanelServer::dispatch(const HttpRequest& request) {
+  const Route* route = find_route(request.target);
+  if (route == nullptr) {
+    return error_response(404, "no such route: " + request.target);
+  }
+  const bool get_allowed = route->get && (request.method == "GET" || request.method == "HEAD");
+  const bool post_allowed = route->post && request.method == "POST";
+  if (!get_allowed && !post_allowed) {
+    // The HTTP subset knows GET, HEAD, POST and PUT; another method is a
+    // malformed request before routing happens.
+    if (request.method == "PUT") {
+      return error_response(405, "this route does not speak PUT");
+    }
+    return error_response(400, "the method is not one of GET, HEAD, POST, PUT");
+  }
+  // Login is the one route before any session exists.
   if (request.target == "/login") {
-    if (request.method == "GET") {
-      return login_page();
-    }
-    if (request.method == "POST") {
-      return login_submit(request);
-    }
-    return error_response(405, "Method Not Allowed", "login speaks GET and POST");
+    return request.method == "GET" ? login_page() : login_submit(request);
   }
-  if (request.target == "/logout") {
-    if (request.method != "POST") {
-      return error_response(405, "Method Not Allowed", "logout speaks POST");
-    }
-    if (!authenticated) {
-      return error_response(401, "Unauthorized", "the session is missing or expired");
-    }
-    if (!sessions_.csrf_is_valid(form_field(request, "csrf"))) {
-      audit("panel.csrf_rejected", {{"route", "logout"}});
-      return error_response(403, "Forbidden", "the CSRF token is missing or wrong");
-    }
-    return logout_submit(request);
+  const bool authenticated = sessions_.session_is_valid(session_cookie(request));
+  if (!authenticated) {
+    return error_response(401, "the session is missing or expired");
   }
-  if (request.target == "/status" || request.target == "/counters" || request.target == "/audit") {
-    if (request.method != "GET" && request.method != "HEAD") {
-      return error_response(405, "Method Not Allowed", "this route speaks GET");
-    }
-    if (!authenticated) {
-      return error_response(401, "Unauthorized", "the session is missing or expired");
-    }
+  if (request.method == "POST" && route->csrf_on_post &&
+      !sessions_.csrf_is_valid(form_field(request, "csrf"))) {
+    audit("panel.csrf_rejected", {{"route", route->target}});
+    return error_response(403, "the CSRF token is missing or wrong");
+  }
+  if (request.method == "GET" || request.method == "HEAD") {
     if (request.target == "/status") {
       return status_json();
     }
     if (request.target == "/counters") {
       return counters_json();
     }
-    return audit_json();
+    if (request.target == "/audit") {
+      return audit_json();
+    }
+    return policy_page();
   }
-  if (request.target == "/policy") {
-    if (request.method == "GET" || request.method == "HEAD") {
-      if (!authenticated) {
-        return error_response(401, "Unauthorized", "the session is missing or expired");
-      }
-      return policy_page();
-    }
-    if (request.method != "POST") {
-      return error_response(405, "Method Not Allowed", "policy speaks GET and POST");
-    }
-    if (!authenticated) {
-      return error_response(401, "Unauthorized", "the session is missing or expired");
-    }
-    if (!sessions_.csrf_is_valid(form_field(request, "csrf"))) {
-      audit("panel.csrf_rejected", {{"route", "policy"}});
-      return error_response(403, "Forbidden", "the CSRF token is missing or wrong");
-    }
-    return policy_submit(request);
+  if (request.target == "/logout") {
+    return logout_submit(request);
   }
-  return error_response(404, "Not Found", "no such route: " + request.target);
+  return policy_submit(request);
 }
 
 void PanelServer::audit(const std::string& event,
-                        std::initializer_list<std::pair<const char*, const char*>> fields) {
+                        std::initializer_list<std::pair<const char*, const char*>> fields) const {
   if (options_.audit_path.empty()) {
     return;
   }
@@ -1012,16 +1095,10 @@ bool PanelServer::shutdown(std::string& error) {
   return true;
 }
 
-PanelState PanelServer::state() const {
-  return state_;
-}
+PanelState PanelServer::state() const { return state_; }
 
-const std::string& PanelServer::last_error() const {
-  return last_error_;
-}
+const std::string& PanelServer::last_error() const { return last_error_; }
 
-const std::string& PanelServer::bound() const {
-  return bound_;
-}
+const std::string& PanelServer::bound() const { return bound_; }
 
 }  // namespace gatekeeper

@@ -1,7 +1,6 @@
 #include "panel_server.hpp"
 
 #include <gtest/gtest.h>
-
 #include <openssl/ssl.h>
 
 #include <atomic>
@@ -374,9 +373,8 @@ TEST(PanelServerTest, TheLoginFlowIssuesAndUsesASession) {
     ASSERT_TRUE(client.connect(9444));
     const std::string session = login(client, fixture.provisioned_password);
     ASSERT_FALSE(session.empty());
-    const std::string status =
-        client.exchange("GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string status = client.exchange(
+        "GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(status.find(" 200 "), std::string::npos) << status;
     client.close();
   }
@@ -397,23 +395,20 @@ TEST(PanelServerTest, PolicyEditingNeedsTheSessionAndTheCsrfToken) {
     ASSERT_FALSE(session.empty());
 
     // The policy page carries the CSRF token in its form.
-    const std::string policy_page =
-        client.exchange("GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string policy_page = client.exchange(
+        "GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(policy_page.find(" 200 "), std::string::npos) << policy_page;
     const std::string csrf = csrf_from(policy_page);
 
     // Without the token the edit is refused, audited and not applied.
     const std::string no_csrf_body = "policy=" + std::string(R"({"version":1,"rules":[]})");
-    const std::string refused =
-        client.exchange("POST /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\nContent-Length: " + std::to_string(no_csrf_body.size()) +
-                        "\r\n\r\n" + no_csrf_body);
+    const std::string refused = client.exchange(
+        "POST /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(no_csrf_body.size()) + "\r\n\r\n" + no_csrf_body);
     EXPECT_NE(refused.find(" 403 "), std::string::npos) << refused;
     EXPECT_EQ(fixture.policy_changes, 0);
     EXPECT_TRUE(read_file(fixture.options.policy_source_path).empty());
-    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.csrf_rejected"),
-              std::string::npos);
+    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.csrf_rejected"), std::string::npos);
 
     // With the token the edit goes through the validated activation path.
     const std::string policy = R"({"version":1,"rules":[]})";
@@ -440,9 +435,8 @@ TEST(PanelServerTest, AnInvalidPolicyIsRefusedBeforeTheSourceChanges) {
     PanelClient client;
     ASSERT_TRUE(client.connect(9444));
     const std::string session = login(client, fixture.provisioned_password);
-    const std::string policy_page =
-        client.exchange("GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string policy_page = client.exchange(
+        "GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     const std::string csrf = csrf_from(policy_page);
     const std::string body = "csrf=" + csrf + "&policy=not-json";
     const std::string refused =
@@ -474,9 +468,8 @@ TEST(PanelServerTest, TheSessionExpiresOnTheInjectedClock) {
     now += std::chrono::seconds(1900);  // past the half-hour lifetime
     PanelClient expired;
     ASSERT_TRUE(expired.connect(9444));
-    const std::string response =
-        expired.exchange("GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                         "\r\n\r\n");
+    const std::string response = expired.exchange(
+        "GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(response.find(" 401 "), std::string::npos) << response;
     expired.close();
   }
@@ -495,9 +488,8 @@ TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
     PanelClient client;
     ASSERT_TRUE(client.connect(9444));
     session = login(client, fixture.provisioned_password);
-    const std::string policy_page =
-        client.exchange("GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string policy_page = client.exchange(
+        "GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     const std::string csrf = csrf_from(policy_page);
     const std::string policy = R"({"version":1,"rules":[]})";
     const std::string body = "csrf=" + csrf + "&policy=" + policy;
@@ -516,9 +508,8 @@ TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
     PanelDriver driver(server);
     PanelClient after;
     ASSERT_TRUE(after.connect(9444));
-    const std::string stale =
-        after.exchange("GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                       "\r\n\r\n");
+    const std::string stale = after.exchange(
+        "GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(stale.find(" 401 "), std::string::npos) << stale;
     after.close();
   }
@@ -572,15 +563,13 @@ TEST(PanelServerTest, CountersAndAuditTailAreReadableWithASession) {
     PanelClient client;
     ASSERT_TRUE(client.connect(9444));
     const std::string session = login(client, fixture.provisioned_password);
-    const std::string counters =
-        client.exchange("GET /counters HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string counters = client.exchange(
+        "GET /counters HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(counters.find(" 200 "), std::string::npos) << counters;
     EXPECT_NE(counters.find("application/json"), std::string::npos) << counters;
 
-    const std::string audit =
-        client.exchange("GET /audit HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-                        "\r\n\r\n");
+    const std::string audit = client.exchange(
+        "GET /audit HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(audit.find(" 200 "), std::string::npos) << audit;
     EXPECT_NE(audit.find("panel.started"), std::string::npos) << audit;
     client.close();
