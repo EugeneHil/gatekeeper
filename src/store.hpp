@@ -64,8 +64,11 @@ class PolicyDatabase {
   // Aggregates per day across policy versions, oldest first.
   [[nodiscard]] std::vector<CounterRow> counters(std::string& error) const;
 
-  // Deletes counter rows older than |days| days; |removed| counts the days
-  // (not the samples) removed.
+  // Deletes the counter rows older than |days| days before the UTC day
+  // |today| (YYYY-MM-DD); an empty |today| means now. |removed| counts the
+  // rows removed. A |today| that SQLite cannot read removes nothing.
+  bool prune_counters(int days, const std::string& today, std::int64_t& removed,
+                      std::string& error);
   bool prune_counters(int days, std::int64_t& removed, std::string& error);
 
   // Runs one SQL statement against the open connection. A test hook; the
