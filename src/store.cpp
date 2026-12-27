@@ -46,6 +46,18 @@ CREATE TABLE counters (
     UNIQUE (policy_version, day)
 );)",
       },
+      {
+          // The enrolled peers (ADR 0007, point 5): the tunnel address, an
+          // optional policy version reference (0: the active policy), and
+          // the enrolment state.
+          R"(
+CREATE TABLE peers (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    address        TEXT    NOT NULL UNIQUE,
+    policy_version INTEGER NOT NULL DEFAULT 0,
+    enrolled       INTEGER NOT NULL DEFAULT 1 CHECK (enrolled IN (0, 1))
+);)",
+      },
   };
   return kMigrations;
 }
@@ -185,6 +197,66 @@ bool PolicyDatabase::execute(const std::string& sql, std::string& error) {
   const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, sql, error);
   if (!statement.ready() || !statement.run(error)) {
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+bool PolicyDatabase::set_peer(const PeerRow& peer, std::string& error) {
+  if (peer.address.empty()) {
+    error = "a peer needs a non-empty tunnel address";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(
+      impl_->db,
+      "INSERT INTO peers (address, policy_version, enrolled) VALUES (?, ?, ?) "
+      "ON CONFLICT (address) DO UPDATE SET policy_version = excluded.policy_version, "
+      "enrolled = excluded.enrolled",
+      error);
+  if (!statement.ready() || !statement.bind(1, peer.address) ||
+      !statement.bind(2, peer.policy_version) || !statement.bind(3, peer.enrolled ? 1 : 0) ||
+      !statement.run(error)) {
+    error = error.empty() ? "cannot store the peer" : error;
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+std::vector<PeerRow> PolicyDatabase::peers(std::string& error) const {
+  std::vector<PeerRow> rows;
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db, "SELECT address, policy_version, enrolled FROM peers ORDER BY id",
+                      error);
+  if (!statement.ready()) {
+    error = error.empty() ? "cannot read the peers" : error;
+    return rows;
+  }
+  while (true) {
+    bool done = true;
+    if (!statement.step(done, error)) {
+      return rows;
+    }
+    if (done) {
+      break;
+    }
+    PeerRow peer;
+    peer.address = statement.text(0);
+    peer.policy_version = statement.integer(1);
+    peer.enrolled = statement.integer(2) != 0;
+    rows.push_back(std::move(peer));
+  }
+  error.clear();
+  return rows;
+}
+
+bool PolicyDatabase::remove_peer(const std::string& address, std::string& error) {
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db, "DELETE FROM peers WHERE address = ?", error);
+  if (!statement.ready() || !statement.bind(1, address) || !statement.run(error)) {
+    error = error.empty() ? "cannot remove the peer" : error;
     return false;
   }
   error.clear();

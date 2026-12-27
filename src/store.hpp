@@ -25,6 +25,15 @@ struct PolicyRow {
   std::string activated_at;  // UTC timestamp, empty when never activated
 };
 
+// One enrolled peer (ADR 0007, point 5): the tunnel address the peer is
+// allowed to query from, an optional policy version the peer runs (0: the
+// active policy), and the enrolment state.
+struct PeerRow {
+  std::string address;
+  std::int64_t policy_version = 0;
+  bool enrolled = true;
+};
+
 // The SQLite-backed persistence: forward-only migrations, versioned policies,
 // aggregate counters with retention (ADR 0005). One connection per instance;
 // the service is the only writer, so a mutex is enough.
@@ -74,6 +83,12 @@ class PolicyDatabase {
   // Runs one SQL statement against the open connection. A test hook; the
   // service goes through the typed methods only.
   bool execute(const std::string& sql, std::string& error);
+
+  // The enrolled peers (ADR 0007, point 5), oldest first. A second write for
+  // an address replaces that row. A peer without an address is rejected.
+  bool set_peer(const PeerRow& peer, std::string& error);
+  [[nodiscard]] std::vector<PeerRow> peers(std::string& error) const;
+  bool remove_peer(const std::string& address, std::string& error);
 
  private:
   PolicyDatabase();
