@@ -196,6 +196,10 @@ class GatekeeperServerTests(unittest.TestCase):
                         time.sleep(0.5)
 
                     def ask(source, name):
+                        # Unbound keeps one message cache for every view: an
+                        # answer cached for one peer would be served to the
+                        # next. Each check starts from a name nobody cached.
+                        lab.control_command(lab.resolver_conf, "flush", name)
                         try:
                             answer = dnswire.query_from(source, lab.host, lab.port, name, timeout=2.0)
                         except dnswire.ProbeError:
@@ -212,7 +216,7 @@ class GatekeeperServerTests(unittest.TestCase):
                     # that belongs to no enrolled peer falls to the empty default
                     # view and resolves freely, the pilot's fail-open rule.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR")
-                    self.assertEqual(self.ask(lab.host, lab.port, "example.test"), "NOERROR")
+                    self.assertEqual(ask(lab.host, "example.test"), "NOERROR")
                 finally:
                     service.terminate()
                     try:

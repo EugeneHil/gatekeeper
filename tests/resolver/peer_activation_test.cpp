@@ -162,7 +162,6 @@ class PeerActivationTest : public ::testing::Test {
     return activator.activate(*policy_with("example.test", "block"), peers, 42);
   }
   fs::path state(const std::string& name) const { return dir / "state" / name; }
-  std::string moves_dir() const { return options.candidate_dir; }
 
   fs::path dir;
   ActivatorOptions options;
@@ -194,8 +193,9 @@ TEST_F(PeerActivationTest, AnAcceptedActivationInstallsEveryZonePairAndTheConfig
   // The validator saw every candidate: this template names the global pair
   // on its own lines; the six zonefiles are both peers' pairs and the fallback's.
   ASSERT_EQ(validated_zonefiles.size(), 6U) << candidate_config;
-  EXPECT_NE(candidate_config.find(moves_dir() + "/exceptions.rpz.candidate"), std::string::npos)
-      << candidate_config;
+  const std::string global_candidate =
+      (fs::path(options.candidate_dir) / "exceptions.rpz.candidate").string();
+  EXPECT_NE(candidate_config.find(global_candidate), std::string::npos) << candidate_config;
   EXPECT_NE(candidate_config.find("access-control-view: 10.0.0.3/32 gatekeeper_peer_10-0-0-3"),
             std::string::npos)
       << candidate_config;

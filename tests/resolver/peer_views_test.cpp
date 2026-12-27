@@ -190,8 +190,11 @@ TEST_F(PeerViewsTest, TheFragmentsMapEachPeerAddressToItsViewAndEverythingElseTo
   EXPECT_EQ(zones[5], "\t\tname: \"default.blocks.rpz.gatekeeper.test.\"");
   const std::vector<std::string> zonefiles = lines_starting_with(views, "\t\tzonefile:");
   ASSERT_EQ(zonefiles.size(), 6U) << views;
-  EXPECT_EQ(zonefiles[0], "\t\tzonefile: \"/cand/10-0-0-2.exceptions.rpz.candidate\"");
-  EXPECT_EQ(zonefiles[5], "\t\tzonefile: \"/cand/default.blocks.rpz.candidate\"");
+  const auto candidate = [](const char* file) {
+    return "\t\tzonefile: \"" + (fs::path("/cand") / file).string() + "\"";
+  };
+  EXPECT_EQ(zonefiles[0], candidate("10-0-0-2.exceptions.rpz.candidate"));
+  EXPECT_EQ(zonefiles[5], candidate("default.blocks.rpz.candidate"));
   // Every zone logs nothing: no query name may reach the resolver log (ADR 0007).
   EXPECT_EQ(lines_starting_with(views, "\t\trpz-log: no").size(), 6U) << views;
   EXPECT_NE(views.find(gatekeeper::kViewsMarker), std::string::npos) << views;
