@@ -224,8 +224,7 @@ TEST(StoreTest, MigrationTwoStoresThePeers) {
   auto db = PolicyDatabase::open(path, error);
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
-  // The per-peer table (ADR 0007, point 5) is this branch's second migration;
-  // the panel's credential migration makes it version three after the rebase.
+  // The per-peer table (ADR 0007, point 5) is this branch's second migration.
   EXPECT_EQ(db->schema_version(error), 2);
   EXPECT_TRUE(db->peers(error).empty()) << error;
 
@@ -273,6 +272,35 @@ TEST(StoreTest, APeerWithoutAnAddressIsRejected) {
   peer.address = "";
   EXPECT_FALSE(db->set_peer(peer, error));
   EXPECT_NE(error.find("address"), std::string::npos) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, APeerPolicyVersionIsStoredWithoutBecomingTheActivePolicy) {
+  const std::string path = unique_db_path("peer-version");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+
+  std::int64_t version = 0;
+  ASSERT_TRUE(db->add_policy_version(
+      R"({"version":1,"rules":[{"domain":"a.test","action":"block"}]})", version, error))
+      << error;
+  EXPECT_EQ(version, 2);
+  // The active policy did not move: a peer's version is a reference, not a change.
+  EXPECT_EQ(db->latest_policy(error).version, 1);
+  const PolicyRow stored = db->policy_version(2, error);
+  ASSERT_EQ(error, "");
+  EXPECT_EQ(stored.version, 2);
+  EXPECT_NE(stored.json.find("a.test"), std::string::npos);
+  // A version that was never stored reads as no row.
+  const PolicyRow missing = db->policy_version(99, error);
+  EXPECT_EQ(missing.version, 0);
+  EXPECT_TRUE(missing.json.empty());
+
+  EXPECT_FALSE(db->add_policy_version("", version, error));
   std::error_code ec;
   fs::remove(path, ec);
 }

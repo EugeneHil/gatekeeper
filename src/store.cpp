@@ -203,6 +203,61 @@ bool PolicyDatabase::execute(const std::string& sql, std::string& error) {
   return true;
 }
 
+bool PolicyDatabase::add_policy_version(const std::string& json, std::int64_t& version,
+                                        std::string& error) {
+  version = 0;
+  if (json.empty()) {
+    error = "cannot store an empty policy";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
+  const auto work = [this, &json, &version](std::string& work_error) {
+    Statement next(impl_->db, "SELECT COALESCE(MAX(version), 0) + 1 FROM policies", work_error);
+    Statement insert(impl_->db, "INSERT INTO policies (version, json, active) VALUES (?, ?, 0)",
+                     work_error);
+    if (!next.ready() || !insert.ready()) {
+      return false;
+    }
+    bool done = true;
+    if (!next.step(done, work_error) || done) {
+      work_error = work_error.empty() ? "cannot compute the next policy version" : work_error;
+      return false;
+    }
+    version = next.integer(0);
+    return insert.bind(1, version) && insert.bind(2, json) && insert.run(work_error);
+  };
+  if (!in_transaction(impl_->db, work, error)) {
+    error = "cannot store the policy version: " + error;
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+PolicyRow PolicyDatabase::policy_version(std::int64_t version, std::string& error) const {
+  PolicyRow row;
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db,
+                      "SELECT version, json, activated_at FROM policies WHERE version = ?", error);
+  if (!statement.ready() || !statement.bind(1, version)) {
+    error = error.empty() ? "cannot read the policy version" : error;
+    return row;
+  }
+  bool done = true;
+  if (!statement.step(done, error)) {
+    return row;
+  }
+  if (done) {
+    error.clear();
+    return row;
+  }
+  row.version = statement.integer(0);
+  row.json = statement.text(1);
+  row.activated_at = statement.text(2);
+  error.clear();
+  return row;
+}
+
 bool PolicyDatabase::set_peer(const PeerRow& peer, std::string& error) {
   if (peer.address.empty()) {
     error = "a peer needs a non-empty tunnel address";

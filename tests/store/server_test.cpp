@@ -19,6 +19,7 @@ using gatekeeper::CommandResult;
 using gatekeeper::DnsAnswer;
 using gatekeeper::GatekeeperServer;
 using gatekeeper::PolicyDatabase;
+using gatekeeper::PolicyRow;
 using gatekeeper::ProcessLauncher;
 using gatekeeper::ResolverProbe;
 using gatekeeper::ServerState;
@@ -90,6 +91,14 @@ void write_file(const fs::path& path, const std::string& content) {
 }
 
 const char* kGoodPolicy = R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})";
+const char* kPreviousConfig = "# the config in force before\nserver:\n\tinterface: 127.0.0.1\n";
+const char* kTwoPeers = R"([
+  {"address": "10.0.0.2", "policy": {"version": 1, "rules": [{"domain": "peer.test", "action": "block"}]}},
+  {"address": "10.0.0.3", "policy": "active"}
+])";
+const char* kOnePeer = R"([
+  {"address": "10.0.0.2", "policy": {"version": 1, "rules": [{"domain": "peer.test", "action": "block"}]}}
+])";
 
 }  // namespace
 
@@ -104,13 +113,17 @@ class GatekeeperServerTest : public ::testing::Test {
     ASSERT_FALSE(ec) << ec.message();
     policy_source = dir / "state" / "policy.json";
     write_file(dir / "unbound.conf.in",
-               "blocks: {{blocks_zone}}\nexceptions: {{exceptions_zone}}\n");
+               "blocks: {{blocks_zone}}\nexceptions: {{exceptions_zone}}\n"
+               "{{peer_access}}{{peer_views}}\n");
+    write_file(dir / "unbound.conf", kPreviousConfig);
     write_file(dir / "state" / "exceptions.rpz", "; active exceptions\n");
     write_file(dir / "state" / "blocks.rpz", "; active blocks\n");
     write_file(policy_source, kGoodPolicy);
 
     options.database_path = (dir / "state" / "gatekeeper.sqlite").string();
     options.policy_source_path = policy_source.string();
+    peers_source = dir / "state" / "peers.json";
+    options.peers_source_path = peers_source.string();
     options.resolver.unbound = (dir / "unbound").string();
     options.resolver.checkconf = (dir / "unbound-checkconf").string();
     options.resolver.control = (dir / "unbound-control").string();
@@ -129,14 +142,18 @@ class GatekeeperServerTest : public ::testing::Test {
     return std::make_unique<GatekeeperServer>(options, commander, launcher, probe);
   }
   std::shared_ptr<PolicyDatabase> database(std::string& error) {
-    auto db = PolicyDatabase::open(options.database_path, error);
-    EXPECT_NE(db, nullptr) << error;
-    EXPECT_TRUE(db->migrate(error)) << error;
+    // A fresh string: a stale error would hide what the open reports.
+    std::string open_error;
+    auto db = PolicyDatabase::open(options.database_path, open_error);
+    error = open_error;
+    EXPECT_NE(db, nullptr) << open_error;
+    EXPECT_TRUE(db->migrate(open_error)) << open_error;
     return db;
   }
 
   fs::path dir;
   fs::path policy_source;
+  fs::path peers_source;
   ServiceOptions options;
 };
 
@@ -347,4 +364,136 @@ TEST_F(GatekeeperServerTest, ShutdownLeavesTheResolverServing) {
   ASSERT_TRUE(again->start(error)) << error;
   EXPECT_EQ(again->state(), ServerState::kRunning);
   ASSERT_TRUE(again->shutdown(error));
+}
+
+TEST_F(GatekeeperServerTest, StartPutsThePeersSourceInForceAndPersistsIt) {
+  write_file(peers_source, kTwoPeers);
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+
+  // The config in force maps each peer address to its view.
+  const std::string config = read_file(dir / "unbound.conf");
+  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+            std::string::npos)
+      << config;
+  EXPECT_NE(config.find("access-control-view: 10.0.0.3/32 gatekeeper_peer_10-0-0-3"),
+            std::string::npos)
+      << config;
+  // A peer on the active policy gets that policy's rules, in its own zone.
+  const std::string following = read_file(dir / "state" / "10-0-0-3.blocks.rpz");
+  EXPECT_NE(following.find("example.test.10-0-0-3.blocks.rpz.gatekeeper.test."), std::string::npos)
+      << following;
+  EXPECT_EQ(following.find("peer.test"), std::string::npos);
+  EXPECT_NE(read_file(dir / "state" / "10-0-0-2.blocks.rpz").find("peer.test"), std::string::npos);
+  // Persisted: both peers, the explicit one as a stored version.
+  auto db = database(error);
+  const std::vector<gatekeeper::PeerRow> rows = db->peers(error);
+  ASSERT_EQ(rows.size(), 2U) << error;
+  EXPECT_EQ(rows[0].address, "10.0.0.2");
+  EXPECT_NE(rows[0].policy_version, 0);
+  EXPECT_EQ(rows[1].address, "10.0.0.3");
+  EXPECT_EQ(rows[1].policy_version, 0);
+  const PolicyRow stored = db->policy_version(rows[0].policy_version, error);
+  EXPECT_NE(stored.json.find("peer.test"), std::string::npos);
+  // The active policy is the operator's, not the peer's.
+  const PolicyRow active = db->latest_policy(error);
+  EXPECT_EQ(active.json, kGoodPolicy);
+  EXPECT_EQ(db->policies(error).size(), 2U) << error;
+}
+
+TEST_F(GatekeeperServerTest, StartRecoversThePeersFromTheDatabase) {
+  write_file(peers_source, kTwoPeers);
+  {
+    FakeCommander commander;
+    FakeLauncher launcher;
+    FakeProbe probe;
+    probe.answer_.answered = true;
+    probe.answer_.rcode = "NXDOMAIN";
+    auto first = make(commander, launcher, probe);
+    std::string error;
+    ASSERT_TRUE(first->start(error)) << error;
+    ASSERT_TRUE(first->shutdown(error)) << error;
+  }
+  // The crash took the peers source with it: the database is the source of truth.
+  ASSERT_TRUE(fs::remove(peers_source));
+  write_file(dir / "unbound.conf", kPreviousConfig);
+  fs::remove(dir / "state" / "10-0-0-2.blocks.rpz");
+
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto second = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(second->start(error)) << error;
+
+  const std::string config = read_file(dir / "unbound.conf");
+  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+            std::string::npos)
+      << config;
+  EXPECT_NE(read_file(dir / "state" / "10-0-0-2.blocks.rpz").find("peer.test"), std::string::npos);
+  // Nothing new was persisted for the peers.
+  auto db = database(error);
+  EXPECT_EQ(db->peers(error).size(), 2U);
+}
+
+TEST_F(GatekeeperServerTest, PollActivatesAndPersistsAChangedPeersSource) {
+  write_file(peers_source, kTwoPeers);
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+
+  // The operator drops one peer: its view leaves the config and its row goes.
+  write_file(peers_source, kOnePeer);
+  ASSERT_TRUE(server->poll(error)) << error;
+
+  const std::string config = read_file(dir / "unbound.conf");
+  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+            std::string::npos)
+      << config;
+  EXPECT_EQ(config.find("gatekeeper_peer_10-0-0-3"), std::string::npos) << config;
+  auto db = database(error);
+  ASSERT_EQ(db->peers(error).size(), 1U) << error;
+  EXPECT_EQ(db->peers(error)[0].address, "10.0.0.2");
+}
+
+TEST_F(GatekeeperServerTest, PollKeepsTheLastGoodPeersWhenThePeersSourceBreaks) {
+  write_file(peers_source, kOnePeer);
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  const std::string before = read_file(dir / "unbound.conf");
+
+  write_file(peers_source, "[{\"address\": \"10.0.0.4\"}]");  // no policy
+  EXPECT_FALSE(server->poll(error));
+  EXPECT_NE(error.find("10.0.0.4"), std::string::npos) << error;
+  EXPECT_EQ(read_file(dir / "unbound.conf"), before);
+  auto db = database(error);
+  ASSERT_EQ(db->peers(error).size(), 1U) << error;
+  EXPECT_EQ(db->peers(error)[0].address, "10.0.0.2");
+
+  // The resolver refusing the change leaves the peers as they were too.
+  write_file(peers_source, kTwoPeers);
+  commander.respond("unbound-checkconf", "candidate.conf", failing("candidate.conf:4: error: x"));
+  EXPECT_FALSE(server->poll(error));
+  EXPECT_EQ(read_file(dir / "unbound.conf"), before);
+  EXPECT_EQ(db->peers(error).size(), 1U);
 }

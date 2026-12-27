@@ -140,6 +140,38 @@ def _read_data(wire, offset, rtype, rdlength):
     return wire[offset:offset + rdlength].hex()
 
 
+def query_from(source, host, port, name, qtype="A", timeout=3.0):
+    """Send one UDP query to host:port from the source address |source| and
+    return the decoded response. The resolver picks its view by the client's
+    address, so the per-peer checks need a second loopback address to speak
+    from. Raises ProbeError like query()."""
+    qid = struct.unpack("!H", os.urandom(2))[0] or 1
+    wire = encode_query(name, qtype, qid)
+    try:
+        with _socket(host, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.bind((source, 0))
+            sock.connect((host, port))
+            sock.send(wire)
+            response = Response(sock.recv(65535))
+    except (OSError, struct.error) as error:
+        raise ProbeError(error.strerror or str(error) or error.__class__.__name__) from None
+    if response.id != qid or response.name != canonical(name) or response.qtype != qtype:
+        raise ProbeError("response does not match the query")
+    return response
+
+
+def can_bind(address):
+    """Whether this host owns the loopback address: Linux answers on all of
+    127.0.0.0/8, macOS and Windows on 127.0.0.1 only."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind((address, 0))
+        return True
+    except OSError:
+        return False
+
+
 def _exchange_udp(host, port, wire, timeout):
     with _socket(host, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)

@@ -35,6 +35,37 @@ struct ZoneBackup {
   bool existed = false;
 };
 
+// Per-peer policies (ADR 0007, point 5). The resolver is the enforcement
+// point: Unbound picks a view by the client's address, and every view reads
+// its own RPZ pair. A view does not read the resolver's own rpz sections, so
+// an address that belongs to no enrolled peer falls to a default view with
+// empty zones and resolves freely - the pilot's fail-open rule.
+
+// The policy one enrolled peer runs.
+struct PeerPolicy {
+  std::string address;
+  std::shared_ptr<const Policy> policy;
+};
+
+// The zone pair of one view: the DNS label derived from the address, the view
+// it belongs to, the zone names and the files that hold them.
+struct PeerZonePair {
+  std::string address;  // the dotted IPv4 address, as access-control-view takes it
+  std::string label;
+  std::string view;
+  std::string exceptions_zone;
+  std::string blocks_zone;
+  std::string exceptions_path;
+  std::string blocks_path;
+};
+
+// Every view of one activation: one pair per peer, then the fallback view
+// that covers every other address. |peers| is empty when none is enrolled.
+struct PeerLayout {
+  std::vector<PeerZonePair> peers;
+  PeerZonePair fallback;
+};
+
 struct ActivationOutcome {
   bool accepted = false;
   ActivationStep failed_at = ActivationStep::kValidate;
@@ -73,10 +104,21 @@ class ResolverActivator {
 
   [[nodiscard]] ActivationOutcome activate(const Policy& policy, std::uint32_t serial) const;
 
+  // The same sequence for the resolver's own policy and the policy of every
+  // enrolled peer (ADR 0007, point 5). The candidate config carries one view
+  // per peer and the empty default view, and the validator sees all of it;
+  // once accepted, the resolver config in place is replaced by the one that
+  // names the files in place, so the running resolver holds the views after
+  // the reload. Without peers the resolver config is left alone, unless it
+  // still holds views from an earlier activation. The behaviour probe has no
+  // source address inside the tunnel, so with views the confirmation is the
+  // control channel alone.
+  [[nodiscard]] ActivationOutcome activate(const Policy& policy,
+                                           const std::vector<PeerPolicy>& peers,
+                                           std::uint32_t serial) const;
+
  private:
   [[nodiscard]] bool wait_for_control() const;
-  // Restores the backed-up zone files and reloads them, best effort.
-  void rollback(const ZoneBackup& exceptions, const ZoneBackup& blocks, std::string& detail) const;
   [[nodiscard]] CommandResult control_command(const std::vector<std::string>& arguments) const;
   // True once a probe over UDP answers NXDOMAIN, then confirmed over TCP.
   [[nodiscard]] bool probe_confirms_block(std::string& observed) const;

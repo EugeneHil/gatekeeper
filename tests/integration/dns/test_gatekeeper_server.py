@@ -7,6 +7,7 @@ GATEKEEPER_BIN and Unbound.
 
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,7 @@ FIRST_POLICY = {
         {"domain": "safe.example.test", "action": "allow"},
     ],
 }
+PEER_ADDRESSES = ("127.0.0.2", "127.0.0.3")
 WIDER_POLICY = {
     "version": 1,
     "rules": [
@@ -58,6 +60,7 @@ def service_config(lab):
         "databasePath": os.path.join(lab.workdir, "gatekeeper.sqlite"),
         "policySourcePath": os.path.join(lab.workdir, "policy.gk.json"),
         "pollSeconds": 1,
+        "peersSourcePath": os.path.join(lab.workdir, "peers.gk.json"),
         "resolver": config,
     }
 
@@ -155,3 +158,77 @@ class GatekeeperServerTests(unittest.TestCase):
             finally:
                 lab.stop_all()
                 lab.remove_workdir()
+
+    def test_each_peer_gets_its_own_policy_and_an_unknown_address_resolves_freely(self):
+        # The resolver picks the view by the client address, so the peers need
+        # two more loopback addresses to speak from; only Linux routes all of
+        # 127.0.0.0/8.
+        missing = [address for address in PEER_ADDRESSES if not dnswire.can_bind(address)]
+        if missing:
+            self.skipTest("platform: needs the loopback aliases %s to speak as two peers; %s cannot bind them"
+                          % (" and ".join(missing), platform.platform()))
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+
+                # The operator's policy blocks example.test; each enrolled peer
+                # brings a narrower policy of its own.
+                write_json(os.path.join(lab.workdir, "policy.gk.json"), FIRST_POLICY)
+                write_json(os.path.join(lab.workdir, "peers.gk.json"), [
+                    {"address": PEER_ADDRESSES[0],
+                     "policy": {"version": 1, "rules": [{"domain": "example.test", "action": "block"}]}},
+                    {"address": PEER_ADDRESSES[1],
+                     "policy": {"version": 1, "rules": [{"domain": "later.test", "action": "block"}]}},
+                ])
+                config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
+                service = subprocess.Popen(
+                    [BIN, "serve", "--config", config],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        if self.ask_from(PEER_ADDRESSES[0], lab.host, lab.port, "example.test") == "NXDOMAIN":
+                            break
+                        time.sleep(0.5)
+
+                    def ask(source, name):
+                        try:
+                            answer = dnswire.query_from(source, lab.host, lab.port, name, timeout=2.0)
+                        except dnswire.ProbeError:
+                            return "no answer"
+                        return answer.rcode
+
+                    # The first peer's own policy: example.test blocked, later.test left alone.
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NXDOMAIN")
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR")
+                    # The second peer's: later.test blocked, example.test left alone.
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN")
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR")
+                    # A view does not read the resolver's own rpz zones: an address
+                    # that belongs to no enrolled peer falls to the empty default
+                    # view and resolves freely, the pilot's fail-open rule.
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR")
+                    self.assertEqual(self.ask(lab.host, lab.port, "example.test"), "NOERROR")
+                finally:
+                    service.terminate()
+                    try:
+                        service.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        service.kill()
+                        service.wait(timeout=5)
+                    if os.name == "posix":
+                        lab.stop(lab.resolver_conf, lab.control_ok)
+            finally:
+                lab.stop_all()
+                lab.remove_workdir()
+
+    def ask_from(self, source, host, port, name):
+        try:
+            answer = dnswire.query_from(source, host, port, name, timeout=2.0)
+        except dnswire.ProbeError:
+            return "no answer"
+        return answer.rcode
