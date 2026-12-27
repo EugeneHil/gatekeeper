@@ -1,0 +1,79 @@
+#include "panel_session.hpp"
+
+#include <openssl/crypto.h>
+
+namespace gatekeeper {
+namespace {
+
+constexpr std::size_t kTokenBytes = 32;  // 256 bits, hex-encoded to 64 chars
+
+[[nodiscard]] std::string to_hex(const std::string& bytes) {
+  static const char kDigits[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(bytes.size() * 2);
+  for (const char c : bytes) {
+    const auto value = static_cast<unsigned char>(c);
+    hex.push_back(kDigits[value >> 4]);
+    hex.push_back(kDigits[value & 0x0f]);
+  }
+  return hex;
+}
+
+// Constant-time equality for tokens: a byte-wise early exit would tell an
+// attacker how much of a guessed token matched.
+[[nodiscard]] bool tokens_equal(const std::string& left, const std::string& right) {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  return CRYPTO_memcmp(left.data(), right.data(), left.size()) == 0;
+}
+
+}  // namespace
+
+SessionManager::SessionManager(std::function<std::chrono::steady_clock::time_point()> now)
+    : now_(std::move(now)) {}
+
+bool SessionManager::start(std::string& session_token, std::string& csrf_token,
+                           std::string& error) {
+  std::string session_bytes;
+  std::string csrf_bytes;
+  if (!random_bytes(kTokenBytes, session_bytes, error)) {
+    return false;
+  }
+  if (!random_bytes(kTokenBytes, csrf_bytes, error)) {
+    return false;
+  }
+  session_token_ = to_hex(session_bytes);
+  csrf_token_ = to_hex(csrf_bytes);
+  expires_at_ = now_() + kSessionLifetime;
+  session_token = session_token_;
+  csrf_token = csrf_token_;
+  error.clear();
+  return true;
+}
+
+bool SessionManager::end() {
+  const bool was_open = !session_token_.empty();
+  session_token_.clear();
+  csrf_token_.clear();
+  expires_at_ = {};
+  return was_open;
+}
+
+bool SessionManager::session_is_valid(const std::string& session_token) const {
+  return open_and_unexpired() && tokens_equal(session_token, session_token_);
+}
+
+std::string SessionManager::csrf_token() const {
+  return open_and_unexpired() ? csrf_token_ : std::string();
+}
+
+bool SessionManager::csrf_is_valid(const std::string& csrf_token) const {
+  return open_and_unexpired() && tokens_equal(csrf_token, csrf_token_);
+}
+
+bool SessionManager::open_and_unexpired() const {
+  return !session_token_.empty() && now_() < expires_at_;
+}
+
+}  // namespace gatekeeper
