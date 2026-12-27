@@ -17,6 +17,7 @@ set(GATEKEEPER_SOURCES
     src/conf_template.cpp
     src/dns_probe.cpp
     src/fs_util.cpp
+    src/panel_password.cpp
     src/policy.cpp
     src/policy_store.cpp
     src/process.cpp
