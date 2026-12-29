@@ -348,3 +348,88 @@ TEST_F(GatekeeperServerTest, ShutdownLeavesTheResolverServing) {
   EXPECT_EQ(again->state(), ServerState::kRunning);
   ASSERT_TRUE(again->shutdown(error));
 }
+
+TEST_F(GatekeeperServerTest, StartFailsClosedWhenTheResolverCannotLaunch) {
+  FakeCommander commander;
+  // The resolver is gone: the control channel refuses status, and the
+  // relaunch cannot bring it back.
+  commander.fail_first("unbound-control", "status", failing("connection refused"), 1);
+  FakeLauncher launcher;
+  launcher.succeed_ = false;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+
+  std::string error;
+  EXPECT_FALSE(server->start(error));
+  EXPECT_EQ(server->state(), ServerState::kFailed);
+  EXPECT_NE(error.find("resolver"), std::string::npos) << error;
+}
+
+TEST_F(GatekeeperServerTest, StartFailsClosedWhenTheDatabaseCannotOpen) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  options.database_path = "/no/such/directory/gatekeeper.sqlite";
+  auto server = make(commander, launcher, probe);
+
+  std::string error;
+  EXPECT_FALSE(server->start(error));
+  EXPECT_EQ(server->state(), ServerState::kFailed);
+  EXPECT_FALSE(error.empty()) << error;
+}
+
+TEST_F(GatekeeperServerTest, PollRestartsADeadResolverAndKeepsServing) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  const int launches_at_start = launcher.launches_;
+
+  // The resolver dies between polls: the control channel refuses status.
+  commander.fail_first("unbound-control", "status", failing("connection refused"), 1);
+  write_file(policy_source, R"({"version":1,"rules":[{"domain":"example.test","action":"block"},)"
+                            R"({"domain":"later.test","action":"block"}]})");
+  ASSERT_TRUE(server->poll(error)) << error;
+
+  // The manager relaunched the dead resolver before activating.
+  EXPECT_GT(launcher.launches_, launches_at_start);
+  EXPECT_EQ(server->state(), ServerState::kRunning);
+  EXPECT_NE(read_file(dir / "state" / "blocks.rpz").find("later.test"), std::string::npos);
+
+  ASSERT_TRUE(server->shutdown(error));
+}
+
+TEST_F(GatekeeperServerTest, PollRollsBackWhenTheReloadFails) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  const std::string blocks_before = read_file(dir / "state" / "blocks.rpz");
+  const std::string conf_before = read_file(dir / "unbound.conf");
+
+  // The rename into place succeeds, the reload does not.
+  commander.fail_first("unbound-control", "reload", failing("reload failed"), 1);
+  write_file(policy_source, R"({"version":1,"rules":[{"domain":"example.test","action":"block"},)"
+                            R"({"domain":"later.test","action":"block"}]})");
+  EXPECT_FALSE(server->poll(error));
+  EXPECT_EQ(server->state(), ServerState::kRunning);
+
+  // The resolver files and config rolled back; nothing was persisted.
+  EXPECT_EQ(read_file(dir / "state" / "blocks.rpz"), blocks_before);
+  EXPECT_EQ(read_file(dir / "unbound.conf"), conf_before);
+  std::string db_error;
+  auto db = database(db_error);
+  EXPECT_EQ(db->latest_policy(db_error).version, 1);
+
+  ASSERT_TRUE(server->shutdown(error));
+}

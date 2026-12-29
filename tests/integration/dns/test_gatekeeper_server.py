@@ -7,6 +7,7 @@ GATEKEEPER_BIN and Unbound.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,59 @@ class GatekeeperServerTests(unittest.TestCase):
                         service.wait(timeout=5)
                     if os.name == "posix":
                         # The daemonized resolver survives the service; the lab stops it.
+                        lab.stop(lab.resolver_conf, lab.control_ok)
+            finally:
+                lab.stop_all()
+                lab.remove_workdir()
+
+    def kill_resolver(self, lab):
+        pid = lab.resolver_pid()
+        if pid is None:
+            self.fail("no resolver process to kill (pid file missing)")
+        # On Windows os.kill with any other signal than the Ctrl events
+        # terminates the process outright, same as SIGKILL on POSIX.
+        os.kill(pid, signal.SIGKILL if os.name == "posix" else 9)
+
+    def test_the_service_brings_a_killed_resolver_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+
+                write_json(os.path.join(lab.workdir, "policy.gk.json"), FIRST_POLICY)
+                config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
+                service = subprocess.Popen(
+                    [BIN, "serve", "--config", config],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        if self.ask(lab.host, lab.port, "example.test") == "NXDOMAIN":
+                            break
+                        time.sleep(0.5)
+                    self.assertEqual(self.ask(lab.host, lab.port, "example.test"), "NXDOMAIN")
+
+                    # The resolver dies outright; the service notices on its
+                    # next tick and brings it back with the last good policy.
+                    self.kill_resolver(lab)
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline:
+                        if self.ask(lab.host, lab.port, "example.test") == "NXDOMAIN":
+                            break
+                        time.sleep(0.5)
+                    self.assertEqual(self.ask(lab.host, lab.port, "example.test"), "NXDOMAIN")
+                    self.assertEqual(self.ask(lab.host, lab.port, "safe.example.test"), "NOERROR")
+                finally:
+                    service.terminate()
+                    try:
+                        service.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        service.kill()
+                        service.wait(timeout=5)
+                    if os.name == "posix":
                         lab.stop(lab.resolver_conf, lab.control_ok)
             finally:
                 lab.stop_all()
