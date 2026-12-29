@@ -37,3 +37,10 @@ data/
 *.profraw
 coverage/
 # --- end guardian shared ignores ---
+
+# Spike and lab run artefacts: rendered configs, pid files, logs
+tests/integration/dns/spikes/**/run/*.log
+tests/integration/dns/spikes/**/run/*.pid
+tests/integration/dns/spikes/**/*.rendered
+tests/integration/dns/spikes/**/startup.out
+tests/integration/dns/spikes/**/run/upstream.log
