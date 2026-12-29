@@ -1,0 +1,82 @@
+# The GK-5 deploy workflow, in draft: what the release checklist will encode
+# once the host rows of ADR 0001 are verified and the credentials design is
+# the owner's. It builds and hashes a versioned artifact from a tag and stops
+# there - every host-side step is a manual job a human runs, and nothing in
+# this file may hold or fetch credentials.
+#
+# This file must not run on push or pull_request. The only trigger is a
+# person pressing the button.
+
+name: Release artifact (draft)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The vE.Y.Z tag on main to build from"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  artifact:
+    name: Build and hash the Windows artifact
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Verify the tag is on main
+        shell: bash
+        run: |
+          git fetch origin main --quiet
+          git merge-base --is-ancestor "${{ inputs.tag }}" origin/main
+      - name: Build (Release)
+        shell: pwsh
+        run: |
+          cmake --preset windows-release
+          cmake --build --preset windows-release
+      - name: Test (Release)
+        shell: pwsh
+        run: ctest --preset windows-release --output-on-failure
+      - name: Stage the artifact
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item build/windows-release/gatekeeper.exe "dist/gatekeeper-$tag-windows-amd64.exe"
+          Copy-Item config.example.json "dist/config.example.json"
+          Copy-Item docs/runbooks/pilot.md "dist/PILOT.md"
+          Copy-Item docs/runbooks/release.md "dist/RELEASE.md"
+      - name: Hash the artifact
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          $hash = (Get-FileHash "dist/gatekeeper-$tag-windows-amd64.exe" -Algorithm SHA256).Hash
+          "$hash  gatekeeper-$tag-windows-amd64.exe" | Out-File "dist/SHA256SUMS" -Encoding ascii
+          Get-Content "dist/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gatekeeper-${{ inputs.tag }}-windows-amd64
+          path: dist/
+          retention-days: 30
+
+  staging:
+    name: Staging steps (manual, holds no secrets)
+    runs-on: windows-latest
+    needs: artifact
+    steps:
+      - name: Print the manual checklist this job stands in for
+        shell: bash
+        run: |
+          cat <<'CHECKLIST'
+          The pilot host receives nothing from CI. A human:
+            1. downloads the artifact from this run and verifies its SHA-256;
+            2. runs docs/runbooks/pilot.md on the host, as a service, behind the tunnel;
+            3. records the results in docs/runbooks/pilot.md.
+          Deployment credentials do not exist in this repository, and this
+          workflow must never gain them: the host-side design is the owner's
+          decision, recorded in the release checklist and ADR 0001.
+          CHECKLIST
