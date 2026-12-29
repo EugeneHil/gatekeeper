@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -79,9 +80,9 @@ class PanelServer {
   bool shutdown(std::string& error);
 
   [[nodiscard]] PanelState state() const;
-  [[nodiscard]] const std::string& last_error() const;
+  [[nodiscard]] std::string last_error() const;
   // The bound address as "address:port"; empty before start.
-  [[nodiscard]] const std::string& bound() const;
+  [[nodiscard]] std::string bound() const;
 
  private:
   // One open TLS connection and its progress through request and answer.
@@ -145,6 +146,9 @@ class PanelServer {
 
   PanelOptions options_;
   PanelCallbacks callbacks_;
+  // start()/poll()/stop() run on different threads of the service loop, so
+  // the visible state travels under this mutex.
+  mutable std::mutex state_mutex_;
   PanelState state_ = PanelState::kStopped;
   std::string last_error_;
   std::string bound_;
