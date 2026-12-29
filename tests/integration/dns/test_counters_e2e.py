@@ -79,8 +79,27 @@ class CountersEndToEnd(unittest.TestCase):
         self.fail(description)
 
     def read_counters(self, database_path):
-        with sqlite3.connect(database_path) as store:
+        # Explicit close: on Windows a connection left open keeps the file
+        # in use and the lab directory cannot be removed afterwards.
+        store = sqlite3.connect(database_path)
+        try:
             return store.execute("SELECT allow, deny, error FROM counters").fetchall()
+        finally:
+            store.close()
+
+    def wait_for_counters(self, database_path, want_error, deadline_seconds=60):
+        """The rows, once a row carries an error (the batch ends with the
+        outage, so the error column is the last to arrive) - or, with
+        want_error false, once any row has a deny or an error. The service
+        samples on its poll ticks, and the outage alone can take ~18 s."""
+        deadline = time.monotonic() + deadline_seconds
+        while time.monotonic() < deadline:
+            rows = self.read_counters(database_path)
+            arrived = any(error for _, _, error in rows) if want_error else any(deny or error for _, deny, error in rows)
+            if arrived:
+                return rows
+            time.sleep(1)
+        return self.read_counters(database_path)
 
     def resolver_reports_rpz_counters(self):
         """One stats_noreset read after one blocked query. The service is
@@ -190,12 +209,12 @@ class CountersEndToEnd(unittest.TestCase):
             self.lab.start_upstream()
             self.assertEqual(servfails, ERROR_QUERIES)
 
-            # Wait out the tick that absorbs the batch.
-            time.sleep(POLL_SECONDS + 2)
+            # Let the tick that absorbs the batch run while the service is
+            # still alive to sample it.
+            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
         finally:
             self.stop_service(service)
 
-        rows = self.read_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"))
         self.assertTrue(rows, "no counters reached the store")
         if rpz_counters:
             # deny and error are exact: they are the RPZ and SERVFAIL
@@ -237,11 +256,9 @@ class CountersEndToEnd(unittest.TestCase):
             servfails = self.count_servfails()
             self.lab.start_upstream()
             self.assertEqual(servfails, ERROR_QUERIES)
-            time.sleep(POLL_SECONDS + 2)
+            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
         finally:
             self.stop_service(service)
-
-        rows = self.read_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"))
         # Forward-only runs have no policy version to key a row by, so the
         # store may hold nothing at all; what must never happen is a deny.
         self.assertEqual(sum(row[1] for row in rows), 0, rows)
