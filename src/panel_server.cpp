@@ -443,17 +443,26 @@ void quiet_shutdown(PanelServer& server) noexcept {
 PanelServer::~PanelServer() { quiet_shutdown(*this); }
 
 bool PanelServer::start(std::string& error) {
-  if (state_ == PanelState::kRunning) {
-    error.clear();
-    return true;
+  {
+    const std::scoped_lock guard(state_mutex_);
+    if (state_ == PanelState::kRunning) {
+      error.clear();
+      return true;
+    }
   }
+  // start() and poll() run on different threads of the service loop, so every
+  // visible transition goes through one helper that holds the state mutex.
+  const auto mark_failed = [this](const std::string& message) {
+    const std::scoped_lock guard(state_mutex_);
+    state_ = PanelState::kFailed;
+    last_error_ = message;
+  };
   // Function-local static: the library lives until process exit, not until
   // start() returns (WSACleanup would retire the sockets immediately).
   static SocketLibrary socket_library;
   if (!socket_library.ok()) {
     error = "the socket library could not be initialized";
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
 #ifndef _WIN32
@@ -465,33 +474,31 @@ bool PanelServer::start(std::string& error) {
 
   database_ = PolicyDatabase::open(options_.database_path, error);
   if (database_ == nullptr) {
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
   if (!database_->migrate(error)) {
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
   if (!provision_operator_password(error)) {
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
   if (!tls_.prepare(options_.state_dir, error)) {
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
   if (!bind_listener(error)) {
-    state_ = PanelState::kFailed;
-    last_error_ = error;
+    mark_failed(error);
     return false;
   }
 
-  state_ = PanelState::kRunning;
-  last_error_.clear();
+  {
+    const std::scoped_lock guard(state_mutex_);
+    state_ = PanelState::kRunning;
+    last_error_.clear();
+  }
   error.clear();
   audit("panel.started", {{"bind", bound_.c_str()}});
   return true;
@@ -592,16 +599,22 @@ bool PanelServer::bind_listener(std::string& error) {
   }
   set_non_blocking(fd);
   listener_ = static_cast<std::intptr_t>(fd);
-  bound_ = options_.bind_address + ":" + std::to_string(options_.port);
+  {
+    const std::scoped_lock guard(state_mutex_);
+    bound_ = options_.bind_address + ":" + std::to_string(options_.port);
+  }
   error.clear();
   return true;
 }
 
 bool PanelServer::poll(std::string& error) {
   error.clear();
-  if (state_ != PanelState::kRunning) {
-    error = "the panel is not running";
-    return false;
+  {
+    const std::scoped_lock guard(state_mutex_);
+    if (state_ != PanelState::kRunning) {
+      error = "the panel is not running";
+      return false;
+    }
   }
   if (listener_ == static_cast<std::intptr_t>(kInvalidFd) || listener_ < 0) {
     return true;
@@ -627,6 +640,7 @@ bool PanelServer::poll(std::string& error) {
   const int ready = poll_sockets(fds.data(), static_cast<nfds_t>(fds.size()), kPollTimeoutMs);
   if (ready < 0) {
     error = std::string("the panel poll failed (") + errno_message() + ")";
+    const std::scoped_lock guard(state_mutex_);
     last_error_ = error;
     return false;
   }
@@ -1237,19 +1251,33 @@ bool PanelServer::shutdown(std::string& error) {
   pending_login_token_.clear();
   sessions_.end();
   database_.reset();
-  if (state_ == PanelState::kRunning) {
+  bool was_running = false;
+  {
+    const std::scoped_lock guard(state_mutex_);
+    was_running = state_ == PanelState::kRunning;
+    state_ = PanelState::kStopped;
+    last_error_.clear();
+  }
+  if (was_running) {
     audit("panel.stopped", {});
   }
-  state_ = PanelState::kStopped;
-  last_error_.clear();
   error.clear();
   return true;
 }
 
-PanelState PanelServer::state() const { return state_; }
+PanelState PanelServer::state() const {
+  const std::scoped_lock guard(state_mutex_);
+  return state_;
+}
 
-const std::string& PanelServer::last_error() const { return last_error_; }
+std::string PanelServer::last_error() const {
+  const std::scoped_lock guard(state_mutex_);
+  return last_error_;
+}
 
-const std::string& PanelServer::bound() const { return bound_; }
+std::string PanelServer::bound() const {
+  const std::scoped_lock guard(state_mutex_);
+  return bound_;
+}
 
 }  // namespace gatekeeper
