@@ -57,6 +57,14 @@ ERROR_QUERIES = 2
 POLL_SECONDS = 5
 
 
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as source:
+            return source.read()
+    except OSError:
+        return "(no stderr file)"
+
+
 def write_json(path, document):
     with open(path, "w", encoding="utf-8") as target:
         json.dump(document, target)
@@ -212,7 +220,8 @@ class CountersEndToEnd(unittest.TestCase):
         finally:
             self.stop_service(service)
 
-        self.assertTrue(rows, "no counters reached the store")
+        self.assertTrue(rows, "no counters reached the store; service stderr:\n" +
+                        read_text(os.path.join(self.lab.workdir, "service.stderr")))
         if rpz_counters:
             # deny and error are exact: they are the RPZ and SERVFAIL
             # counters and nothing else in the batch moves them. allow is a
