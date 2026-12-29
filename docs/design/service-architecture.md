@@ -78,11 +78,11 @@ restart would boot.
 ## Policy request path
 
 Every query is answered by Unbound alone; Gatekeeper sets the rules that make
-the answers. The resolver's own policy is the base. Per-peer policies follow
+the answers. The global zones stay empty while peer policies are active. Per-peer policies follow
 [ADR 0008](../adr/0008-unbound-views-and-per-client-rpz.md): server-level RPZ
 zones scoped by `tags:`, one `access-control-tag` line per enrolled address -
 RPZ inside Unbound views applies to every client and cannot isolate. An
-address that belongs to no enrolled peer resolves by the base policy (the
+address that belongs to no enrolled peer resolves freely (the
 pilot's fail-open rule). WireGuard's cryptokey routing remains the identity
 boundary; the resolver only sees source addresses.
 
@@ -117,7 +117,7 @@ Counters come from `unbound-control stats_noreset`
 | GatekeeperServer lifecycle | Built; failure paths pinned in [PR #17](https://github.com/EugeneHil/gatekeeper/pull/17) |
 | Web panel | Merged from [PR #12](https://github.com/EugeneHil/gatekeeper/pull/12); auth hardening (throttling, password change) in review |
 | Audit trail | Built; named fields only, no free-form slot for a query name |
-| Per-peer policies | **Red**: the view layout cannot isolate (ADR 0008); rework to tagged zones pending the owner's acceptance; probe [PR #15](https://github.com/EugeneHil/gatekeeper/pull/15) green on 1.22.0/1.24.2/1.26.3 |
+| Per-peer policies | Server-level RPZ tags in [PR #13](https://github.com/EugeneHil/gatekeeper/pull/13). The DNS lab tests isolation and withdrawal. |
 | Pilot on the host | Not started; runbooks ready on paper, ADR 0001 host rows unverified |
 | Deploy workflow (GK-5) | Intentionally absent until credentials have a design |
 
@@ -125,8 +125,8 @@ Counters come from `unbound-control stats_noreset`
 
 - ADR 0001: the host rows (interfaces, ports, forwarding) unverified on the
   pilot host.
-- ADRs 0003-0006: Proposed, awaiting the owner's acceptance; ADR 0008 Proposed
-  with the per-peer rework behind it.
+- ADRs 0003-0006: Proposed, awaiting the owner's acceptance; ADR 0008 accepted
+  for per-peer RPZ tags.
 - Log privacy: the audit trail is clean by construction; the lab test that
   pins it end to end is in review.
 - The pilot rehearsal runs on the live host with the owner, never unattended.
