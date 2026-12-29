@@ -86,6 +86,19 @@ class CountersEndToEnd(unittest.TestCase):
             time.sleep(0.5)
         self.fail(description)
 
+    def read_stats(self):
+        """One raw stats_noreset read, as the service itself issues it."""
+        try:
+            done = subprocess.run(
+                [self.lab.control, "-c", self.lab.resolver_conf, "stats_noreset"],
+                capture_output=True, universal_newlines=True, timeout=20,
+            )
+            lines = [line for line in done.stdout.splitlines()
+                     if any(key in line for key in ("rpz", "num.queries=", "SERVFAIL"))]
+            return "rc=%d %s %s" % (done.returncode, " | ".join(lines[:6]), done.stderr.strip()[:200])
+        except (OSError, subprocess.SubprocessError) as error:
+            return "stats read failed: %s" % error
+
     def read_counters(self, database_path):
         # Explicit close: on Windows a connection left open keeps the file
         # in use and the lab directory cannot be removed afterwards.
@@ -212,6 +225,7 @@ class CountersEndToEnd(unittest.TestCase):
 
             # Let the tick that absorbs the batch run while the service is
             # still alive to sample it.
+            self.stats_snapshot = self.read_stats()
             rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
             self.stop_service(service)
             # With the service gone and the resolver still serving, one stats
@@ -221,7 +235,8 @@ class CountersEndToEnd(unittest.TestCase):
             self.stop_service(service)
 
         self.assertTrue(rows, "no counters reached the store; service stderr:\n" +
-                        read_text(os.path.join(self.lab.workdir, "service.stderr")))
+                        read_text(os.path.join(self.lab.workdir, "service.stderr")) +
+                        "\nstats_noreset while the service was alive returned:\n" + self.stats_snapshot)
         if rpz_counters:
             # deny and error are exact: they are the RPZ and SERVFAIL
             # counters and nothing else in the batch moves them. allow is a
