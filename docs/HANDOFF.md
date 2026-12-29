@@ -6,7 +6,7 @@ The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Ser
 
 [ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound. A loopback run on macOS with Unbound 1.22.0 passed the resolver checks that need no tunnel; its transcript is in [tests/integration/dns](../tests/integration/dns). Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 on the host before accepting that choice or superseding it.
 
-Use Russian with the owner and English in Git. For authorized GitHub work use EugeneHil and commit as EugeneHil <7253357+EugeneHil@users.noreply.github.com>. Keep EugeneHil/gatekeeper private. Never run Guardian's public bootstrap script. Verify visibility and the current base before pushing.
+Use Russian with the owner and English in Git. For authorized GitHub work use EugeneHil and commit as EugeneHil <7253357+EugeneHil@users.noreply.github.com>. Visibility is the owner's call; sessions never change repository settings. Never run Guardian's public bootstrap script. Verify visibility and the current base before pushing.
 
 From a clean checkout after PR #1 merges, with Git, Python and pre-commit installed, run the following.
 
@@ -46,7 +46,7 @@ The [DNS fixture](../tests/integration/dns/README.md) gives the commands for the
 
 Obtain explicit rollout approval before touching the live network. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.
 
-Guardian reference material is optional for orientation. See guardian-server/CLAUDE.md, its .github/workflows and docs/vps-setup.md, guardian-core/tooling/github and bridger/docs/superpowers. Apply this repository's private settings and service names.
+Guardian reference material is optional for orientation. See guardian-server/CLAUDE.md, its .github/workflows and docs/vps-setup.md, guardian-core/tooling/github and bridger/docs/superpowers. Apply this repository's settings and service names.
 
 ## GK-3 progress
 
