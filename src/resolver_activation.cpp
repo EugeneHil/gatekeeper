@@ -203,14 +203,12 @@ std::string read_template(const ActivatorOptions& options, const PeerLayout& lay
     return text;
   }
   detail = "cannot render the candidate config: the template has no placeholder " +
-           missing.front() + " for the peer views";
+           missing.front() + " for the peer tags";
   return "";
 }
 
 // The pairs of one activation: the resolver's own, every peer's, then the
-// default view's. A view reads the resolver's own rpz sections on top of its
-// own (observed on Unbound 1.22.0), so while peers are enrolled the resolver's
-// pair stays empty: each view carries a whole policy and nothing else does.
+// The global pair stays empty when peers have individual policies.
 std::vector<ZonePair> zone_pairs(const ActivatorOptions& options, const Policy& policy,
                                  const std::vector<PeerPolicy>& peers, const PeerLayout& layout) {
   const RpzOptions rpz;
@@ -232,17 +230,6 @@ std::vector<ZonePair> zone_pairs(const ActivatorOptions& options, const Policy& 
         peer.exceptions_path,
         peer.blocks_path,
         peers[i].policy.get(),
-    });
-  }
-  if (!layout.peers.empty()) {
-    const PeerZonePair& fallback = layout.fallback;
-    pairs.push_back({
-        fallback.label + ".",
-        fallback.exceptions_zone,
-        fallback.blocks_zone,
-        fallback.exceptions_path,
-        fallback.blocks_path,
-        nullptr,
     });
   }
   return pairs;
@@ -300,9 +287,9 @@ bool validate_candidate(const ActivatorOptions& options, Commander& commander, A
                         std::string& detail) {
   std::error_code ec;
   attempt.config_backup = read_backup(options.resolver_conf);
-  const bool views_in_place = attempt.config_backup.existed &&
-                              attempt.config_backup.content.find(kViewsMarker) != std::string::npos;
-  attempt.install_config = !attempt.layout.peers.empty() || views_in_place;
+  const bool tags_in_place = attempt.config_backup.existed &&
+                             attempt.config_backup.content.find(kViewsMarker) != std::string::npos;
+  attempt.install_config = !attempt.layout.peers.empty() || tags_in_place;
 
   std::string candidate_config;
   const ZonePaths candidate_paths{
@@ -387,7 +374,7 @@ ActivationOutcome ResolverActivator::activate(const Policy& policy,
   attempt.layout = peer_layout(peers, options_, layout_error);
   outcome.failed_at = ActivationStep::kValidate;
   if (!layout_error.empty()) {
-    outcome.detail = "cannot lay out the peer views: " + layout_error;
+    outcome.detail = "cannot lay out the peer tags: " + layout_error;
     return outcome;
   }
   attempt.template_text = read_template(options_, attempt.layout, outcome.detail);
@@ -435,17 +422,17 @@ ActivationOutcome ResolverActivator::activate(const Policy& policy,
                 ActivationStep::kConfirm, what);
   }
 
-  const bool with_views = !attempt.layout.peers.empty();
+  const bool with_peers = !attempt.layout.peers.empty();
   outcome.accepted = true;
   remove_candidates(attempt);
-  if (with_views || options_.probe_host.empty() || options_.probe_blocked.empty()) {
+  if (with_peers || options_.probe_host.empty() || options_.probe_blocked.empty()) {
     // The behaviour probe has no source address inside the tunnel, so with
-    // views the confirmation is the control channel alone.
+    // tags the confirmation is the control channel alone.
     outcome.detail = "serial " + std::to_string(serial) +
                      " active; confirmed on the control channel, without a behaviour probe";
-    if (with_views) {
+    if (with_peers) {
       outcome.detail += "; " + std::to_string(attempt.layout.peers.size()) +
-                        " peer view(s) and the empty default view are in the resolver config";
+                        " tagged peer policies are in the resolver config";
     }
     return outcome;
   }

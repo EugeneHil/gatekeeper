@@ -11,8 +11,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-const char* kDefaultLabel = "default";
-
 // One decimal octet, 0 to 255, written without a sign or a leading plus.
 bool octet(const std::string& text, std::size_t& position, int& value) {
   const std::size_t start = position;
@@ -33,18 +31,19 @@ bool has_placeholder(const std::string& text, const char* name) {
 
 std::string quoted(const std::string& value) { return "\"" + value + "\""; }
 
-std::string view_section(const PeerZonePair& pair, const std::string& exceptions_path,
+std::string tagged_zones(const PeerZonePair& pair, const std::string& exceptions_path,
                          const std::string& blocks_path) {
   std::string section;
-  section += "view:\n";
-  section += "\tname: " + quoted(pair.view) + "\n";
+
   section += "\trpz:\n";
   section += "\t\tname: " + quoted(pair.exceptions_zone) + "\n";
   section += "\t\tzonefile: " + quoted(exceptions_path) + "\n";
+  section += "\t\ttags: " + pair.tag + "\n";
   section += "\t\trpz-log: no\n";
   section += "\trpz:\n";
   section += "\t\tname: " + quoted(pair.blocks_zone) + "\n";
   section += "\t\tzonefile: " + quoted(blocks_path) + "\n";
+  section += "\t\ttags: " + pair.tag + "\n";
   section += "\t\trpz-log: no\n";
   return section;
 }
@@ -61,8 +60,8 @@ PeerZonePair make_zone_pair(const std::string& address, const ActivatorOptions& 
   const RpzOptions rpz;
   PeerZonePair pair;
   pair.address = address;
-  pair.label = address == kDefaultLabel ? kDefaultLabel : peer_label_of(address);
-  pair.view = address == kDefaultLabel ? "gatekeeper_default" : "gatekeeper_peer_" + pair.label;
+  pair.label = peer_label_of(address);
+  pair.tag = "gatekeeper_peer_" + pair.label;
   pair.exceptions_zone = pair.label + "." + rpz.exceptions_zone;
   pair.blocks_zone = pair.label + "." + rpz.blocks_zone;
   const fs::path directory = fs::path(options.blocks_zone).parent_path();
@@ -105,7 +104,6 @@ bool peer_label(const std::string& address, std::string& label, std::string& err
 PeerLayout peer_layout(const std::vector<PeerPolicy>& peers, const ActivatorOptions& options,
                        std::string& error) {
   PeerLayout layout;
-  layout.fallback = make_zone_pair(kDefaultLabel, options);
   std::set<std::string> labels;
   for (const PeerPolicy& peer : peers) {
     std::string label;
@@ -140,12 +138,10 @@ std::string unbound_peer_access_fragment(const PeerLayout& layout) {
   }
   std::string fragment;
   fragment += std::string("\t") + kViewsMarker + "\n";
-  fragment += "\t# The first matching address picks the view; Unbound reads these in order.\n";
   for (const PeerZonePair& peer : layout.peers) {
-    fragment += "\taccess-control-view: " + peer.address + "/32 " + peer.view + "\n";
+    fragment += "\tdefine-tag: " + quoted(peer.tag) + "\n";
+    fragment += "\taccess-control-tag: " + peer.address + "/32 " + quoted(peer.tag) + "\n";
   }
-  fragment += "\taccess-control-view: 0.0.0.0/0 " + layout.fallback.view + "\n";
-  fragment += "\taccess-control-view: ::/0 " + layout.fallback.view + "\n";
   return fragment;
 }
 
@@ -163,15 +159,11 @@ std::string unbound_peer_views_fragment(const PeerLayout& layout,
   };
   std::string fragment;
   fragment += std::string(kViewsMarker) + "\n";
-  fragment +=
-      "# One view per enrolled peer, then the empty default view for every other address.\n";
+  fragment += "# Tagged RPZ zones for enrolled peers.\n";
   for (const PeerZonePair& peer : layout.peers) {
-    fragment += view_section(peer, path(peer, peer.exceptions_path, ".exceptions"),
+    fragment += tagged_zones(peer, path(peer, peer.exceptions_path, ".exceptions"),
                              path(peer, peer.blocks_path, ".blocks"));
   }
-  fragment += view_section(layout.fallback,
-                           path(layout.fallback, layout.fallback.exceptions_path, ".exceptions"),
-                           path(layout.fallback, layout.fallback.blocks_path, ".blocks"));
   return fragment;
 }
 

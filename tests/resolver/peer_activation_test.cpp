@@ -121,9 +121,9 @@ const char* kPreviousConfig = "# the config in force before\nserver:\n\tinterfac
 
 }  // namespace
 
-// Per-peer activation (ADR 0007, point 5): the zone pairs of the peers and of
-// the fallback view take the same path as the global pair - render, validate,
-// rename, reload, confirm, roll back - and the resolver config gains the views
+// Per-peer activation (ADR 0007, point 5): the zone pairs of the peers and
+// their tags take the same path as the global pair - render, validate,
+// rename, reload, confirm, roll back - and the resolver config gains the tags
 // the validator saw.
 class PeerActivationTest : public ::testing::Test {
  protected:
@@ -191,12 +191,12 @@ TEST_F(PeerActivationTest, AnAcceptedActivationInstallsEveryZonePairAndTheConfig
 
   ASSERT_TRUE(done.accepted) << done.detail;
   // The validator saw every candidate: this template names the global pair
-  // on its own lines; the six zonefiles are both peers' pairs and the fallback's.
-  ASSERT_EQ(validated_zonefiles.size(), 6U) << candidate_config;
+  // on its own lines; the four zonefiles are both peers' pairs.
+  ASSERT_EQ(validated_zonefiles.size(), 4U) << candidate_config;
   const std::string global_candidate =
       (fs::path(options.candidate_dir) / "exceptions.rpz.candidate").string();
   EXPECT_NE(candidate_config.find(global_candidate), std::string::npos) << candidate_config;
-  EXPECT_NE(candidate_config.find("access-control-view: 10.0.0.3/32 gatekeeper_peer_10-0-0-3"),
+  EXPECT_NE(candidate_config.find("access-control-tag: 10.0.0.3/32 \"gatekeeper_peer_10-0-0-3\""),
             std::string::npos)
       << candidate_config;
   // Each peer's pair carries that peer's policy and serial.
@@ -205,16 +205,14 @@ TEST_F(PeerActivationTest, AnAcceptedActivationInstallsEveryZonePairAndTheConfig
       << peer_blocks;
   EXPECT_NE(peer_blocks.find("( 42 "), std::string::npos) << peer_blocks;
   EXPECT_EQ(read_file(state("10-0-0-2.blocks.rpz")).find("later.test"), std::string::npos);
-  // Every view reads the resolver's own zones too, so those stay empty while
+  // Every peer also reads the resolver's own zones too, so those stay empty while
   // peers are enrolled: a peer sees its policy and nothing else.
   EXPECT_EQ(read_file(state("blocks.rpz")).find("CNAME"), std::string::npos);
   EXPECT_NE(read_file(state("blocks.rpz")).find(" IN SOA "), std::string::npos);
-  // The fallback view's zones are empty: an unknown address resolves freely.
-  EXPECT_EQ(read_file(state("default.blocks.rpz")).find("CNAME"), std::string::npos);
-  EXPECT_EQ(read_file(state("default.exceptions.rpz")).find("CNAME"), std::string::npos);
+  EXPECT_FALSE(file_exists(state("default.blocks.rpz")));
   // The installed config names the active files, not the candidates.
   const std::string installed = read_file(dir / "unbound.conf");
-  EXPECT_NE(installed.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+  EXPECT_NE(installed.find("access-control-tag: 10.0.0.2/32 \"gatekeeper_peer_10-0-0-2\""),
             std::string::npos)
       << installed;
   EXPECT_NE(installed.find("zonefile: \"" + state("10-0-0-2.blocks.rpz").string() + "\""),
@@ -288,14 +286,14 @@ TEST_F(PeerActivationTest, WithoutPeersTheConfigIsLeftAlone) {
   EXPECT_EQ(probe.queries_, 2);  // UDP, then the TCP confirmation
 }
 
-TEST_F(PeerActivationTest, RemovingTheLastPeerTakesTheViewsOutOfTheConfig) {
-  // The previous activation enrolled a peer, so the config in force has views.
+TEST_F(PeerActivationTest, RemovingTheLastPeerTakesTheTagsOutOfTheConfig) {
+  // The previous activation enrolled a peer, so the config in force has tags.
   {
     FakeCommander commander;
     FakeProbe probe;
     ASSERT_TRUE(activate(commander, probe, {peer("10.0.0.2", "a.test", "block")}).accepted);
   }
-  ASSERT_NE(read_file(dir / "unbound.conf").find("access-control-view"), std::string::npos);
+  ASSERT_NE(read_file(dir / "unbound.conf").find("access-control-tag"), std::string::npos);
 
   FakeCommander commander;
   FakeProbe probe;
@@ -303,8 +301,8 @@ TEST_F(PeerActivationTest, RemovingTheLastPeerTakesTheViewsOutOfTheConfig) {
 
   ASSERT_TRUE(done.accepted) << done.detail;
   const std::string installed = read_file(dir / "unbound.conf");
-  EXPECT_EQ(installed.find("access-control-view"), std::string::npos) << installed;
-  EXPECT_EQ(installed.find("view:"), std::string::npos) << installed;
+  EXPECT_EQ(installed.find("access-control-tag"), std::string::npos) << installed;
+  EXPECT_EQ(installed.find("tags:"), std::string::npos) << installed;
   EXPECT_EQ(installed.find("example.test"), std::string::npos);  // no zone content in the config
   EXPECT_EQ(probe.queries_, 2);
 }

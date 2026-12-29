@@ -378,12 +378,12 @@ TEST_F(GatekeeperServerTest, StartPutsThePeersSourceInForceAndPersistsIt) {
   std::string error;
   ASSERT_TRUE(server->start(error)) << error;
 
-  // The config in force maps each peer address to its view.
+  // The config in force maps each peer address to its tag.
   const std::string config = read_file(dir / "unbound.conf");
-  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+  EXPECT_NE(config.find("access-control-tag: 10.0.0.2/32 \"gatekeeper_peer_10-0-0-2\""),
             std::string::npos)
       << config;
-  EXPECT_NE(config.find("access-control-view: 10.0.0.3/32 gatekeeper_peer_10-0-0-3"),
+  EXPECT_NE(config.find("access-control-tag: 10.0.0.3/32 \"gatekeeper_peer_10-0-0-3\""),
             std::string::npos)
       << config;
   // A peer on the active policy gets that policy's rules, in its own zone.
@@ -436,7 +436,7 @@ TEST_F(GatekeeperServerTest, StartRecoversThePeersFromTheDatabase) {
   ASSERT_TRUE(second->start(error)) << error;
 
   const std::string config = read_file(dir / "unbound.conf");
-  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+  EXPECT_NE(config.find("access-control-tag: 10.0.0.2/32 \"gatekeeper_peer_10-0-0-2\""),
             std::string::npos)
       << config;
   EXPECT_NE(read_file(dir / "state" / "10-0-0-2.blocks.rpz").find("peer.test"), std::string::npos);
@@ -456,12 +456,12 @@ TEST_F(GatekeeperServerTest, PollActivatesAndPersistsAChangedPeersSource) {
   std::string error;
   ASSERT_TRUE(server->start(error)) << error;
 
-  // The operator drops one peer: its view leaves the config and its row goes.
+  // The operator drops one peer: its tag leaves the config and its row goes.
   write_file(peers_source, kOnePeer);
   ASSERT_TRUE(server->poll(error)) << error;
 
   const std::string config = read_file(dir / "unbound.conf");
-  EXPECT_NE(config.find("access-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2"),
+  EXPECT_NE(config.find("access-control-tag: 10.0.0.2/32 \"gatekeeper_peer_10-0-0-2\""),
             std::string::npos)
       << config;
   EXPECT_EQ(config.find("gatekeeper_peer_10-0-0-3"), std::string::npos) << config;

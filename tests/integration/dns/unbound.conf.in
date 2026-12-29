@@ -20,7 +20,7 @@ server:
 	access-control: {{allow}} allow
 	access-control: 0.0.0.0/0 refuse
 	access-control: "::/0" refuse
-	# One access-control-view per enrolled peer goes here (ADR 0007, point 5).
+	# One access-control-tag per enrolled peer goes here (ADR 0007, point 5).
 	{{peer_access}}
 	do-not-query-localhost: no
 	module-config: "respip iterator"
@@ -37,7 +37,7 @@ server:
 		zonefile: "{{blocks_zone}}"
 		rpz-log: no
 
-# One view per enrolled peer, then the empty default view, go here.
+# Server-level tagged RPZ zones go here.
 {{peer_views}}
 
 forward-zone:

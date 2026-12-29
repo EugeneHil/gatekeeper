@@ -12,7 +12,7 @@
 namespace gatekeeper {
 
 // The comment both fragments carry, so a later activation can tell a resolver
-// config that still holds views.
+// config that still holds peer zones.
 inline constexpr const char* kViewsMarker = "# gatekeeper:views-begin";
 inline constexpr const char* kAccessPlaceholder = "peer_access";  // in the server section
 inline constexpr const char* kViewsPlaceholder = "peer_views";    // after the server section
@@ -30,15 +30,15 @@ PeerLayout peer_layout(const std::vector<PeerPolicy>& peers, const ActivatorOpti
 // A zone file with no trigger record: SOA and NS only.
 std::string empty_rpz_zone(const std::string& zone, std::uint32_t serial);
 
-// The access-control-view lines for the server section, and the view sections
+// The access-control-tag lines for the server section, and the tagged RPZ sections
 // that follow it. Both are empty when no peer is enrolled. With a
-// |candidate_dir| the views read the candidate files there; without one, the
+// |candidate_dir| the zones read the candidate files there; without one, the
 // files in place.
 std::string unbound_peer_access_fragment(const PeerLayout& layout);
 std::string unbound_peer_views_fragment(const PeerLayout& layout, const std::string& candidate_dir);
 
 // The template placeholder names |text| lacks, in the order the config needs
-// them: the access lines, then the views.
+// them: the access lines, then the tagged zones.
 std::vector<std::string> missing_peer_placeholders(const std::string& template_text);
 
 }  // namespace gatekeeper

@@ -120,16 +120,12 @@ TEST_F(PeerViewsTest, TheLayoutNamesOneZonePairPerPeerNextToTheGlobalZones) {
   ASSERT_TRUE(error.empty()) << error;
   ASSERT_EQ(layout.peers.size(), 2U);
   EXPECT_EQ(layout.peers[0].label, "10-0-0-2");
-  EXPECT_EQ(layout.peers[0].view, "gatekeeper_peer_10-0-0-2");
+  EXPECT_EQ(layout.peers[0].tag, "gatekeeper_peer_10-0-0-2");
   EXPECT_EQ(layout.peers[0].exceptions_zone, "10-0-0-2.exceptions.rpz.gatekeeper.test.");
   EXPECT_EQ(layout.peers[0].blocks_zone, "10-0-0-2.blocks.rpz.gatekeeper.test.");
   EXPECT_EQ(layout.peers[0].exceptions_path, (dir / "state" / "10-0-0-2.exceptions.rpz").string());
   EXPECT_EQ(layout.peers[0].blocks_path, (dir / "state" / "10-0-0-2.blocks.rpz").string());
   EXPECT_EQ(layout.peers[1].label, "10-0-0-3");
-  // The fallback view covers every address no enrolled peer owns.
-  EXPECT_EQ(layout.fallback.view, "gatekeeper_default");
-  EXPECT_EQ(layout.fallback.exceptions_zone, "default.exceptions.rpz.gatekeeper.test.");
-  EXPECT_EQ(layout.fallback.blocks_path, (dir / "state" / "default.blocks.rpz").string());
 }
 
 TEST_F(PeerViewsTest, WithoutPeersTheLayoutHasNoViewsAndRendersEmptyFragments) {
@@ -161,7 +157,7 @@ TEST_F(PeerViewsTest, TheSameAddressTwiceIsRejected) {
   EXPECT_NE(error.find("10.0.0.2"), std::string::npos) << error;
 }
 
-TEST_F(PeerViewsTest, TheFragmentsMapEachPeerAddressToItsViewAndEverythingElseToTheDefault) {
+TEST_F(PeerViewsTest, EachPeerHasTwoZonesWithItsOwnTag) {
   std::string error;
   const PeerLayout layout = gatekeeper::peer_layout(
       {peer("10.0.0.2", "example.test", "block"), peer("10.0.0.3", "later.test", "block")}, options,
@@ -169,41 +165,41 @@ TEST_F(PeerViewsTest, TheFragmentsMapEachPeerAddressToItsViewAndEverythingElseTo
   ASSERT_TRUE(error.empty()) << error;
 
   const std::string access = gatekeeper::unbound_peer_access_fragment(layout);
-  const std::vector<std::string> acl = lines_starting_with(access, "\taccess-control-view:");
-  ASSERT_EQ(acl.size(), 4U) << access;
-  EXPECT_EQ(acl[0], "\taccess-control-view: 10.0.0.2/32 gatekeeper_peer_10-0-0-2");
-  EXPECT_EQ(acl[1], "\taccess-control-view: 10.0.0.3/32 gatekeeper_peer_10-0-0-3");
-  // Every other address, IPv4 and IPv6, belongs to the default view.
-  EXPECT_EQ(acl[2], "\taccess-control-view: 0.0.0.0/0 gatekeeper_default");
-  EXPECT_EQ(acl[3], "\taccess-control-view: ::/0 gatekeeper_default");
+  const std::vector<std::string> acl = lines_starting_with(access, "\taccess-control-tag:");
+  ASSERT_EQ(acl.size(), 2U) << access;
+  EXPECT_EQ(acl[0], "\taccess-control-tag: 10.0.0.2/32 \"gatekeeper_peer_10-0-0-2\"");
+  EXPECT_EQ(acl[1], "\taccess-control-tag: 10.0.0.3/32 \"gatekeeper_peer_10-0-0-3\"");
+  EXPECT_NE(access.find("define-tag: "), std::string::npos);
   EXPECT_NE(access.find(gatekeeper::kViewsMarker), std::string::npos) << access;
 
   const std::string views = gatekeeper::unbound_peer_views_fragment(layout, "/cand");
-  const std::vector<std::string> names = lines_starting_with(views, "\tname: \"");
-  ASSERT_EQ(names.size(), 3U) << views;
-  EXPECT_EQ(names[0], "\tname: \"gatekeeper_peer_10-0-0-2\"");
-  EXPECT_EQ(names[1], "\tname: \"gatekeeper_peer_10-0-0-3\"");
-  EXPECT_EQ(names[2], "\tname: \"gatekeeper_default\"");
+  EXPECT_EQ(views.find("view:"), std::string::npos);
+  const auto tags = lines_starting_with(views, "\t\ttags:");
+  ASSERT_EQ(tags.size(), 4U);
+  EXPECT_EQ(tags[0], "\t\ttags: gatekeeper_peer_10-0-0-2");
+  EXPECT_EQ(tags[1], tags[0]);
+  EXPECT_EQ(tags[2], "\t\ttags: gatekeeper_peer_10-0-0-3");
+  EXPECT_EQ(tags[3], tags[2]);
   const std::vector<std::string> zones = lines_starting_with(views, "\t\tname: \"");
-  ASSERT_EQ(zones.size(), 6U) << views;
+  ASSERT_EQ(zones.size(), 4U) << views;
   EXPECT_EQ(zones[0], "\t\tname: \"10-0-0-2.exceptions.rpz.gatekeeper.test.\"");
-  EXPECT_EQ(zones[5], "\t\tname: \"default.blocks.rpz.gatekeeper.test.\"");
+  EXPECT_EQ(zones[3], "\t\tname: \"10-0-0-3.blocks.rpz.gatekeeper.test.\"");
   const std::vector<std::string> zonefiles = lines_starting_with(views, "\t\tzonefile:");
-  ASSERT_EQ(zonefiles.size(), 6U) << views;
+  ASSERT_EQ(zonefiles.size(), 4U) << views;
   const auto candidate = [](const char* file) {
     return "\t\tzonefile: \"" + (fs::path("/cand") / file).string() + "\"";
   };
   EXPECT_EQ(zonefiles[0], candidate("10-0-0-2.exceptions.rpz.candidate"));
-  EXPECT_EQ(zonefiles[5], candidate("default.blocks.rpz.candidate"));
+  EXPECT_EQ(zonefiles[3], candidate("10-0-0-3.blocks.rpz.candidate"));
   // Every zone logs nothing: no query name may reach the resolver log (ADR 0007).
-  EXPECT_EQ(lines_starting_with(views, "\t\trpz-log: no").size(), 6U) << views;
+  EXPECT_EQ(lines_starting_with(views, "\t\trpz-log: no").size(), 4U) << views;
   EXPECT_NE(views.find(gatekeeper::kViewsMarker), std::string::npos) << views;
 }
 
 TEST_F(PeerViewsTest, AnEmptyRpzHoldsOnlyTheSoaAndTheNsRecord) {
-  const std::string zone = gatekeeper::empty_rpz_zone("default.blocks.rpz.gatekeeper.test.", 7);
+  const std::string zone = gatekeeper::empty_rpz_zone("10-0-0-3.blocks.rpz.gatekeeper.test.", 7);
 
-  EXPECT_NE(zone.find("default.blocks.rpz.gatekeeper.test. 3600 IN SOA localhost."),
+  EXPECT_NE(zone.find("10-0-0-3.blocks.rpz.gatekeeper.test. 3600 IN SOA localhost."),
             std::string::npos)
       << zone;
   EXPECT_NE(zone.find("( 7 3600 600 86400 60 )"), std::string::npos) << zone;
@@ -222,8 +218,8 @@ TEST_F(PeerViewsTest, TheRenderedConfigCarriesViewsAfterTheServerSectionAndTheAc
                                     gatekeeper::unbound_peer_views_fragment(layout, "/cand"));
 
   const std::size_t server = config.find("server:\n");
-  const std::size_t access = config.find("\taccess-control-view:");
-  const std::size_t view = config.find("\nview:\n");
+  const std::size_t access = config.find("\taccess-control-tag:");
+  const std::size_t view = config.find("\n\trpz:\n");
   ASSERT_NE(server, std::string::npos);
   ASSERT_NE(access, std::string::npos);
   ASSERT_NE(view, std::string::npos);

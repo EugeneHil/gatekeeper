@@ -160,7 +160,7 @@ class GatekeeperServerTests(unittest.TestCase):
                 lab.remove_workdir()
 
     def test_each_peer_gets_its_own_policy_and_an_unknown_address_resolves_freely(self):
-        # The resolver picks the view by the client address, so the peers need
+        # The resolver picks the tag by the client address, so the peers need
         # two more loopback addresses to speak from; only Linux routes all of
         # 127.0.0.0/8.
         missing = [address for address in PEER_ADDRESSES if not dnswire.can_bind(address)]
@@ -192,7 +192,7 @@ class GatekeeperServerTests(unittest.TestCase):
                 )
                 try:
                     # The lab's own zones block example.test before the service
-                    # runs, so an answer proves nothing about the views. The
+                    # runs, so an answer proves nothing about the tags. The
                     # service prints this line once its first activation is done.
                     deadline = time.monotonic() + 60
                     while time.monotonic() < deadline:
@@ -220,9 +220,9 @@ class GatekeeperServerTests(unittest.TestCase):
                                        if "rpz" in line or "view" in line))
 
                     def ask(source, name):
-                        # Whether views share the message cache is not settled;
+                        # Use distinct queries to avoid a cached response;
                         # each check starts from a name nobody cached, so a
-                        # cached answer from another view cannot decide it.
+                        # cached answer from another peer cannot decide it.
                         lab.control_command(lab.resolver_conf, "flush", name)
                         try:
                             answer = dnswire.query_from(source, lab.host, lab.port, name, timeout=2.0)
@@ -236,8 +236,8 @@ class GatekeeperServerTests(unittest.TestCase):
                     # The second peer's: later.test blocked, example.test left alone.
                     self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
-                    # An address that belongs to no enrolled peer falls to the empty
-                    # default view and resolves freely, the pilot's fail-open rule.
+                    # An address that belongs to no enrolled peer has no peer tag
+                    # and resolves freely, the pilot's fail-open rule.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
                 finally:
