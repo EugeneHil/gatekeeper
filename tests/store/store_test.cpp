@@ -30,10 +30,10 @@ TEST(StoreTest, OpenCreatesTheFileAndMigrateAppliesVersionOneOnce) {
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
   // A fresh file carries every migration to the current schema version.
-  EXPECT_EQ(db->schema_version(error), 2);
+  EXPECT_EQ(db->schema_version(error), 3);
   // A second migrate is a no-op.
   ASSERT_TRUE(db->migrate(error)) << error;
-  EXPECT_EQ(db->schema_version(error), 2);
+  EXPECT_EQ(db->schema_version(error), 3);
   std::error_code ec;
   fs::remove(path, ec);
 }
@@ -224,7 +224,7 @@ TEST(StoreTest, MigrationTwoStoresThePeers) {
   auto db = PolicyDatabase::open(path, error);
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
-  // The per-peer table (ADR 0007, point 5) is this branch's second migration.
+  // The per-peer table (ADR 0007, point 5) is schema version two.
   EXPECT_EQ(db->schema_version(error), 2);
   EXPECT_TRUE(db->peers(error).empty()) << error;
 
@@ -261,6 +261,40 @@ TEST(StoreTest, MigrationTwoStoresThePeers) {
   fs::remove(path, ec);
 }
 
+TEST(StoreTest, MigrationThreeStoresTheOperatorCredential) {
+  const std::string path = unique_db_path("credential");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  // The panel's operator password record (ADR 0007) is schema version three.
+  EXPECT_EQ(db->schema_version(error), 3);
+  EXPECT_FALSE(db->has_operator_credential(error)) << error;
+
+  gatekeeper::OperatorCredential credential;
+  credential.salt = std::string(
+      "\x01\x02\x03\x04\x05\x06\x07\x08"
+      "\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10",
+      16);
+  credential.iterations = 200000;
+  credential.hash.assign(32, '\xab');
+  ASSERT_TRUE(db->set_operator_credential(credential, error)) << error;
+  EXPECT_TRUE(db->has_operator_credential(error)) << error;
+
+  const gatekeeper::OperatorCredential stored = db->operator_credential(error);
+  ASSERT_EQ(error, "");
+  EXPECT_EQ(stored.salt, credential.salt);
+  EXPECT_EQ(stored.iterations, credential.iterations);
+  EXPECT_EQ(stored.hash, credential.hash);
+
+  // A second write replaces the single row instead of adding one.
+  credential.iterations = 210000;
+  ASSERT_TRUE(db->set_operator_credential(credential, error)) << error;
+  EXPECT_EQ(db->operator_credential(error).iterations, 210000);
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
 TEST(StoreTest, APeerWithoutAnAddressIsRejected) {
   const std::string path = unique_db_path("peer-bad");
   std::string error;
@@ -272,6 +306,28 @@ TEST(StoreTest, APeerWithoutAnAddressIsRejected) {
   peer.address = "";
   EXPECT_FALSE(db->set_peer(peer, error));
   EXPECT_NE(error.find("address"), std::string::npos) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, AnOperatorCredentialWithoutSaltOrHashIsRejected) {
+  const std::string path = unique_db_path("credential-bad");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+
+  gatekeeper::OperatorCredential credential;
+  credential.iterations = 200000;
+  credential.hash.assign(32, '\xab');
+  EXPECT_FALSE(db->set_operator_credential(credential, error));
+  EXPECT_NE(error.find("salt"), std::string::npos) << error;
+
+  error.clear();
+  credential.salt.assign(16, '\x01');
+  credential.hash.clear();
+  EXPECT_FALSE(db->set_operator_credential(credential, error));
+  EXPECT_NE(error.find("hash"), std::string::npos) << error;
   std::error_code ec;
   fs::remove(path, ec);
 }

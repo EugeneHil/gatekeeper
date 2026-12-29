@@ -1,11 +1,16 @@
 {
-  "_comment": "Template with placeholders only, in the shape gatekeeper serve --config reads. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the resolver is driven, docs/adr/0005-sqlite-persistence.md for the store, docs/adr/0006-aggregate-counters.md for the counters and docs/adr/0007-web-panel-and-peer-policies.md for the peers source. The resolver template (confTemplate) needs the {{peer_access}} placeholder in its server section and {{peer_views}} after it; peersSourcePath is optional and names a JSON array of {address, policy} objects, policy being a policy document or \"active\".",
+  "_comment": "Template with placeholders only, in the shape gatekeeper serve --config reads. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the resolver is driven, docs/adr/0005-sqlite-persistence.md for the store, docs/adr/0006-aggregate-counters.md for the counters and docs/adr/0007-web-panel-and-peer-policies.md for the panel and the peers source. The resolver template (confTemplate) needs the {{peer_access}} placeholder in its server section and {{peer_views}} after it; peersSourcePath is optional and names a JSON array of {address, policy} objects, policy being a policy document or \"active\".",
   "databasePath": "path/to/state/gatekeeper.sqlite",
   "policySourcePath": "path/to/state/policy.json",
   "peersSourcePath": "path/to/state/peers.json",
   "pollSeconds": 5,
   "counterRetentionDays": 30,
   "auditPath": "path/to/state/audit.jsonl",
+  "panel": {
+    "bind": "192.168.137.1",
+    "port": 9444,
+    "stateDir": "path/to/state/panel"
+  },
   "resolver": {
     "unbound": "path/to/unbound",
     "unboundCheckconf": "path/to/unbound-checkconf",

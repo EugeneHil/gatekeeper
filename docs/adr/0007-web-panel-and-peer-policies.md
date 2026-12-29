@@ -2,9 +2,13 @@
 
 ## Status
 
-Proposed (2026-12-12). This record is the design step for the GK-4 panel; the
-implementation follows once the owner accepts or supersedes it. Nothing of the
-panel is built in this repository yet.
+Accepted (2026-12-27). The owner accepted the record as proposed, with the
+three open questions answered: (1) the macOS CI cost of
+`brew install openssl@3` is accepted; (2) the pilot keeps one shared operator
+password, and the per-admin-peer question returns with the second enrolment;
+(3) no panel framework — the self-hosted HTTP subset stands. The
+implementation follows this record; per-peer policies (point 5) are built
+behind their own record work.
 
 ## Context
 

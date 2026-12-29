@@ -34,6 +34,15 @@ struct PeerRow {
   bool enrolled = true;
 };
 
+// The panel's operator password record (ADR 0007): PBKDF2-HMAC-SHA256 over
+// the password with a per-install random salt. Raw bytes; no plaintext
+// password ever reaches this struct.
+struct OperatorCredential {
+  std::string salt;
+  std::int64_t iterations = 0;
+  std::string hash;
+};
+
 // The SQLite-backed persistence: forward-only migrations, versioned policies,
 // aggregate counters with retention (ADR 0005). One connection per instance;
 // the service is the only writer, so a mutex is enough.
@@ -87,6 +96,13 @@ class PolicyDatabase {
   bool prune_counters(int days, const std::string& today, std::int64_t& removed,
                       std::string& error);
   bool prune_counters(int days, std::int64_t& removed, std::string& error);
+
+  // The panel's operator password record (ADR 0007). One row; a second write
+  // replaces it. A credential without a salt or a hash is rejected.
+  bool set_operator_credential(const OperatorCredential& credential, std::string& error);
+  [[nodiscard]] bool has_operator_credential(std::string& error) const;
+  // Empty strings and zero iterations when none is stored yet.
+  [[nodiscard]] OperatorCredential operator_credential(std::string& error) const;
 
   // Runs one SQL statement against the open connection. A test hook; the
   // service goes through the typed methods only.
