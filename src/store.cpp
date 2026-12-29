@@ -378,21 +378,27 @@ std::vector<CounterRow> PolicyDatabase::counters(std::string& error) const {
   return rows;
 }
 
-bool PolicyDatabase::prune_counters(int days, std::int64_t& removed, std::string& error) {
+bool PolicyDatabase::prune_counters(int days, const std::string& today, std::int64_t& removed,
+                                    std::string& error) {
   removed = 0;
   const std::scoped_lock guard(impl_->mutex);
-  Statement statement(impl_->db,
-                      "DELETE FROM counters WHERE day < "
-                      "strftime('%Y-%m-%d', 'now', '-' || ? || ' days')",
+  // SQLite's date() reads a YYYY-MM-DD literal and 'now' alike; a value it
+  // cannot read yields NULL, and no day is smaller than that.
+  const std::string anchor = today.empty() ? "now" : today;
+  Statement statement(impl_->db, "DELETE FROM counters WHERE day < date(?, '-' || ? || ' days')",
                       error);
-  if (!statement.ready() || !statement.bind(1, static_cast<std::int64_t>(days)) ||
-      !statement.run(error)) {
+  if (!statement.ready() || !statement.bind(1, anchor) ||
+      !statement.bind(2, static_cast<std::int64_t>(days)) || !statement.run(error)) {
     error = error.empty() ? "cannot prune the counters" : error;
     return false;
   }
   removed = sqlite3_changes(impl_->db);
   error.clear();
   return true;
+}
+
+bool PolicyDatabase::prune_counters(int days, std::int64_t& removed, std::string& error) {
+  return prune_counters(days, "", removed, error);
 }
 
 }  // namespace gatekeeper
