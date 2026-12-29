@@ -638,9 +638,9 @@ TEST(PanelServerTest, RepeatedLoginFailuresLockTheSourceEvenForTheRightPassword)
       ASSERT_NE(page.find(marker), std::string::npos) << page;
       const std::string token = page.substr(page.find(marker) + marker.size(), 64);
       const std::string body = "token=" + token + "&password=definitely-not-the-password";
-      const std::string refused =
-          client.exchange("POST /login HTTP/1.1\r\nHost: panel\r\nCookie: gk_login=" + login_cookie +
-                          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+      const std::string refused = client.exchange(
+          "POST /login HTTP/1.1\r\nHost: panel\r\nCookie: gk_login=" + login_cookie +
+          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
       EXPECT_NE(refused.find(" 401 "), std::string::npos) << refused;
     }
     // The sixth attempt carries the correct password and is still refused,
@@ -699,20 +699,20 @@ TEST(PanelServerTest, ThePasswordChangeNeedsTheCurrentPasswordAndEndsTheSession)
     EXPECT_NE(refused.find(" 401 "), std::string::npos) << refused;
 
     // A replacement that is too short is refused.
-    const std::string too_short =
-        "csrf=" + csrf + "&current_password=" + fixture.provisioned_password + "&new_password=short";
+    const std::string too_short = "csrf=" + csrf +
+                                  "&current_password=" + fixture.provisioned_password +
+                                  "&new_password=short";
     const std::string weak = client.exchange(
         "POST /password HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
         "\r\nContent-Length: " + std::to_string(too_short.size()) + "\r\n\r\n" + too_short);
     EXPECT_NE(weak.find(" 400 "), std::string::npos) << weak;
 
     // The accepted change ends the session and answers a redirect to /login.
-    const std::string good =
-        "csrf=" + csrf + "&current_password=" + fixture.provisioned_password +
-        "&new_password=" + new_password;
-    const std::string accepted = client.exchange(
-        "POST /password HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
-        "\r\nContent-Length: " + std::to_string(good.size()) + "\r\n\r\n" + good);
+    const std::string good = "csrf=" + csrf + "&current_password=" + fixture.provisioned_password +
+                             "&new_password=" + new_password;
+    const std::string accepted =
+        client.exchange("POST /password HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+                        "\r\nContent-Length: " + std::to_string(good.size()) + "\r\n\r\n" + good);
     EXPECT_NE(accepted.find(" 303 "), std::string::npos) << accepted;
     EXPECT_NE(accepted.find("Location: /login"), std::string::npos) << accepted;
 
@@ -726,7 +726,8 @@ TEST(PanelServerTest, ThePasswordChangeNeedsTheCurrentPasswordAndEndsTheSession)
     EXPECT_FALSE(with_new.empty());
     const std::string with_old = try_login(client, fixture.provisioned_password);
     EXPECT_NE(with_old.find(" 401 "), std::string::npos) << with_old;
-    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.password_changed"), std::string::npos);
+    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.password_changed"),
+              std::string::npos);
     client.close();
   }
   std::string shutdown_error;

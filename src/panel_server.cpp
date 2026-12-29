@@ -693,8 +693,8 @@ void PanelServer::accept_new_connections() {
   while (true) {
     sockaddr_storage peer{};
     socklen_t peer_length = sizeof(peer);
-    const SocketFd fd = accept(static_cast<SocketFd>(listener_),
-                               reinterpret_cast<sockaddr*>(&peer), &peer_length);
+    const SocketFd fd =
+        accept(static_cast<SocketFd>(listener_), reinterpret_cast<sockaddr*>(&peer), &peer_length);
     if (fd == kInvalidFd) {
       return;  // nothing pending (the socket is non-blocking)
     }

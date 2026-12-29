@@ -28,8 +28,7 @@ class LoginThrottle {
   static constexpr std::chrono::seconds kLockout{900};
 
   // Counts one refused login for |source| at |now|.
-  void register_failure(const std::string& source,
-                        std::chrono::steady_clock::time_point now);
+  void register_failure(const std::string& source, std::chrono::steady_clock::time_point now);
 
   // True while |source| has a lockout that |now| has not passed.
   [[nodiscard]] bool is_locked(const std::string& source,

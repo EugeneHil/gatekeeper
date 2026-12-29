@@ -113,8 +113,6 @@ std::chrono::seconds LoginThrottle::seconds_remaining(
   return std::chrono::duration_cast<std::chrono::seconds>(remaining);
 }
 
-void LoginThrottle::reset(const std::string& source) {
-  attempts_.erase(source);
-}
+void LoginThrottle::reset(const std::string& source) { attempts_.erase(source); }
 
 }  // namespace gatekeeper

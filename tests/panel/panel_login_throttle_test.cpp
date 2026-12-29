@@ -1,8 +1,8 @@
-#include "panel_session.hpp"
-
 #include <gtest/gtest.h>
 
 #include <chrono>
+
+#include "panel_session.hpp"
 
 using gatekeeper::LoginThrottle;
 
@@ -40,7 +40,8 @@ TEST(LoginThrottleTest, TheLockExpiresAndThenRefusalsCountFromScratch) {
   for (int i = 0; i < LoginThrottle::kMaxFailures; ++i) {
     throttle.register_failure("10.0.0.1", now);
   }
-  EXPECT_TRUE(throttle.is_locked("10.0.0.1", now + LoginThrottle::kLockout - std::chrono::seconds(1)));
+  EXPECT_TRUE(
+      throttle.is_locked("10.0.0.1", now + LoginThrottle::kLockout - std::chrono::seconds(1)));
   now += LoginThrottle::kLockout;
   EXPECT_FALSE(throttle.is_locked("10.0.0.1", now));
   for (int i = 0; i < LoginThrottle::kMaxFailures; ++i) {
