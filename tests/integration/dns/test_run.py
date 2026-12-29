@@ -353,6 +353,70 @@ class ShutdownTests(unittest.TestCase):
             self.assertFalse(report.checks[0].ok)
             self.assertIn("upstream.conf did not stop", report.checks[0].observed)
 
+    @staticmethod
+    def fake_control(lab):
+        """A stand-in control channel: the stop command succeeds, everything else fails.
+
+        The lab runs the control as `<control> -c <conf> <command>`, so with the
+        interpreter in place of the control the conf argument is the program.
+        """
+        return (
+            "import sys\n"
+            "if sys.argv[-1] == 'stop':\n"
+            "    open(%r, 'w').close()\n"
+            "sys.exit(0 if sys.argv[-1] == 'stop' else 1)\n" % lab.path("stop.flag")
+        )
+
+    @staticmethod
+    def slow_daemon(stop_flag):
+        """A stand-in daemon that leaves a second after its stop flag appears."""
+        return subprocess.Popen(
+            [sys.executable, "-c",
+             "import os, time\n"
+             "while not os.path.exists(%r): time.sleep(0.05)\n"
+             "time.sleep(1.0)\n" % stop_flag]
+        )
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_stop_waits_for_a_daemon_that_closed_its_channel_and_is_still_exiting(self):
+        # The control channel can close before the process is gone; on Windows
+        # the work directory stays in use until it is.
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            daemon = self.slow_daemon(lab.path("stop.flag"))
+            lab.processes.append(daemon)
+            conf = self.fake_control(lab)
+            lab.started[conf] = daemon
+            control, lab.control = lab.control, sys.executable
+            try:
+                with mock.patch.object(run, "STOP_SECONDS", 5):
+                    lab.stop(conf, lambda: lab.control_ok(conf))
+                self.assertEqual(daemon.poll(), 0, "stop() returned while the daemon was still exiting")
+            finally:
+                lab.control = control
+                if daemon.poll() is None:
+                    daemon.kill()
+                daemon.wait()
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_stop_all_waits_out_the_processes_it_kills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = self.lab(tmp, "local")
+            runaway = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            lab.processes.append(runaway)
+            conf = self.fake_control(lab)
+            control, lab.control = lab.control, sys.executable
+            try:
+                with mock.patch.object(run, "STOP_SECONDS", 2):
+                    # Both probes fail at once, so nothing answers and the runaway is killed.
+                    lab.stop_all()
+                self.assertIsNotNone(runaway.poll(), "stop_all() returned while a killed process was still dying")
+            finally:
+                lab.control = control
+                if runaway.poll() is None:
+                    runaway.kill()
+                runaway.wait()
+
     @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
     def test_the_directory_the_lab_created_is_removed_with_its_keys(self):
         lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN]))
