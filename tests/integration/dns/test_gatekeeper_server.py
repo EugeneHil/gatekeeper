@@ -177,12 +177,13 @@ class GatekeeperServerTests(unittest.TestCase):
                 # The operator's policy blocks example.test; each enrolled peer
                 # brings a narrower policy of its own.
                 write_json(os.path.join(lab.workdir, "policy.gk.json"), FIRST_POLICY)
-                write_json(os.path.join(lab.workdir, "peers.gk.json"), [
+                peers = [
                     {"address": PEER_ADDRESSES[0],
                      "policy": {"version": 1, "rules": [{"domain": "example.test", "action": "block"}]}},
                     {"address": PEER_ADDRESSES[1],
                      "policy": {"version": 1, "rules": [{"domain": "later.test", "action": "block"}]}},
-                ])
+                ]
+                peers_path = write_json(os.path.join(lab.workdir, "peers.gk.json"), peers)
                 config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
                 service_log = os.path.join(lab.workdir, "service.log")
                 service_out = os.path.join(lab.workdir, "service.out")
@@ -240,6 +241,18 @@ class GatekeeperServerTests(unittest.TestCase):
                     # and resolves freely, the pilot's fail-open rule.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
+                    # Withdraw one peer while the service is running. Its zones
+                    # must disappear, including the block seen by that peer.
+                    os.replace(write_json(peers_path + ".next", peers[1:]), peers_path)
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        if ask(PEER_ADDRESSES[0], "example.test") == "NOERROR":
+                            break
+                        time.sleep(0.25)
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
                 finally:
                     service.terminate()
                     try:
