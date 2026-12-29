@@ -224,8 +224,9 @@ TEST(StoreTest, MigrationTwoStoresThePeers) {
   auto db = PolicyDatabase::open(path, error);
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
-  // The per-peer table (ADR 0007, point 5) is schema version two.
-  EXPECT_EQ(db->schema_version(error), 2);
+  // The per-peer table (ADR 0007, point 5) arrived with schema version two;
+  // a fresh file carries every migration to the current version.
+  EXPECT_EQ(db->schema_version(error), 3);
   EXPECT_TRUE(db->peers(error).empty()) << error;
 
   gatekeeper::PeerRow peer;
