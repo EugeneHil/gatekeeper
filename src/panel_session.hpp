@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 
 #include "panel_password.hpp"
@@ -16,6 +17,39 @@ namespace gatekeeper {
 // about the session lands on disk; a restart ends it. Expiry runs on the
 // injected clock so tests can drive it; the lifetime is half an hour.
 constexpr std::chrono::seconds kSessionLifetime{1800};
+
+// Login throttling (ADR 0007 discipline, this panel's auth hardening): after
+// kMaxFailures refused logins a source is locked out for kLockout, counted on
+// the injected clock. A source is the peer address the connection came from.
+// Nothing about it lands on disk; a restart forgets it.
+class LoginThrottle {
+ public:
+  static constexpr int kMaxFailures = 5;
+  static constexpr std::chrono::seconds kLockout{900};
+
+  // Counts one refused login for |source| at |now|.
+  void register_failure(const std::string& source,
+                        std::chrono::steady_clock::time_point now);
+
+  // True while |source| has a lockout that |now| has not passed.
+  [[nodiscard]] bool is_locked(const std::string& source,
+                               std::chrono::steady_clock::time_point now) const;
+
+  // Seconds from |now| until |source|'s lockout ends; zero when it is not locked.
+  [[nodiscard]] std::chrono::seconds seconds_remaining(
+      const std::string& source, std::chrono::steady_clock::time_point now) const;
+
+  // A successful login forgives the source entirely.
+  void reset(const std::string& source);
+
+ private:
+  struct Attempt {
+    int failures = 0;
+    std::chrono::steady_clock::time_point locked_until =
+        std::chrono::steady_clock::time_point::min();
+  };
+  std::map<std::string, Attempt> attempts_;
+};
 
 // The tokens one session carries: the cookie's session token and the CSRF
 // token the forms echo back.
