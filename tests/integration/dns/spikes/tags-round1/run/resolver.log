@@ -1,0 +1,25 @@
+[1798565838] unbound[12825:0] notice: init module 0: respip
+[1798565838] unbound[12825:0] notice: init module 1: validator
+[1798565838] unbound[12825:0] notice: init module 2: iterator
+[1798565838] unbound[12825:0] info: start of service (unbound 1.22.0).
+[1798565840] unbound[12825:0] info: resolving other.test. A IN
+[1798565840] unbound[12825:0] info: response for other.test. A IN
+[1798565840] unbound[12825:0] info: reply from <.> 127.0.0.1#5454
+[1798565840] unbound[12825:0] info: query response was ANSWER
+[1798565840] unbound[12825:0] info: resolving unblocked.test. A IN
+[1798565840] unbound[12825:0] info: response for unblocked.test. A IN
+[1798565840] unbound[12825:0] info: reply from <.> 127.0.0.1#5454
+[1798565840] unbound[12825:0] info: query response was ANSWER
+[1798565840] unbound[12825:0] info: resolving blocked.test. A IN
+[1798565840] unbound[12825:0] info: response for blocked.test. A IN
+[1798565840] unbound[12825:0] info: reply from <.> 127.0.0.1#5454
+[1798565840] unbound[12825:0] info: query response was ANSWER
+[1798565929] unbound[12825:0] info: service stopped (unbound 1.22.0).
+[1798565929] unbound[12825:0] info: server stats for thread 0: 22 queries, 19 answers from cache, 3 recursions, 0 prefetch, 0 rejected by ip ratelimiting
+[1798565929] unbound[12825:0] info: server stats for thread 0: requestlist max 0 avg 0 exceeded 0 jostled 0
+[1798565929] unbound[12825:0] info: mesh has 0 recursion states (0 with reply, 0 detached), 0 waiting replies, 3 recursion replies sent, 0 replies dropped, 0 states jostled out
+[1798565929] unbound[12825:0] info: average recursion processing time 0.000280 sec
+[1798565929] unbound[12825:0] info: histogram of recursion processing times
+[1798565929] unbound[12825:0] info: [25%]=0 median[50%]=0 [75%]=0
+[1798565929] unbound[12825:0] info: lower(secs) upper(secs) recursions
+[1798565929] unbound[12825:0] info:    0.000256    0.000512 3

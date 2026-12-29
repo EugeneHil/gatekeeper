@@ -1,0 +1,5 @@
+$ORIGIN blocked-vb.rpz.spike.
+$TTL 300
+@ SOA ns.spike. hostmaster.spike. 1 60 60 300 60
+  NS  ns.spike.
+other.test  CNAME  .

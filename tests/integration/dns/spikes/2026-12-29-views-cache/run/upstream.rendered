@@ -1,0 +1,20 @@
+server:
+	username: ""
+	chroot: ""
+	directory: "/Users/eugene/Mine/git/gatekeeper-spike/tests/integration/dns/spikes/2026-12-29-views-cache/run"
+	logfile: "/Users/eugene/Mine/git/gatekeeper-spike/tests/integration/dns/spikes/2026-12-29-views-cache/run/upstream.log"
+	pidfile: "/Users/eugene/Mine/git/gatekeeper-spike/tests/integration/dns/spikes/2026-12-29-views-cache/run/upstream.pid"
+	verbosity: 1
+	interface: 127.0.0.1
+	port: 5454
+	do-ip4: yes
+	do-ip6: no
+	access-control: 127.0.0.0/8 allow
+	local-zone: "test." nodefault
+	log-queries: yes
+	log-replies: yes
+	auth-zone:
+		name: "test."
+		zonefile: "/Users/eugene/Mine/git/gatekeeper-spike/tests/integration/dns/spikes/2026-12-29-views-cache/run/upstream.zone"
+		for-downstream: yes
+		for-upstream: no

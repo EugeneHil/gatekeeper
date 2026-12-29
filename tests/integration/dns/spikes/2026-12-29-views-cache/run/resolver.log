@@ -1,0 +1,35 @@
+[1798566002] unbound[13632:0] debug: Forward zone server list:
+[1798566002] unbound[13632:0] info: DelegationPoint<.>: 0 names (0 missing), 1 addrs (0 result, 1 avail) parentNS
+[1798566002] unbound[13632:0] notice: init module 0: respip
+[1798566002] unbound[13632:0] notice: init module 1: validator
+[1798566002] unbound[13632:0] notice: init module 2: iterator
+[1798566002] unbound[13632:0] debug: target fetch policy for level 0 is 3
+[1798566002] unbound[13632:0] debug: target fetch policy for level 1 is 2
+[1798566002] unbound[13632:0] debug: target fetch policy for level 2 is 1
+[1798566002] unbound[13632:0] debug: target fetch policy for level 3 is 0
+[1798566002] unbound[13632:0] debug: target fetch policy for level 4 is 0
+[1798566002] unbound[13632:0] debug: cache memory msg=295704 rrset=295704 infra=30128 val=296032
+[1798566002] unbound[13632:0] info: start of service (unbound 1.22.0).
+[1798566003] unbound[13632:0] debug: worker request: max UDP reply size modified (4096 to max-udp-size)
+[1798566003] unbound[13632:0] debug: worker request: max UDP reply size modified (4096 to max-udp-size)
+[1798566003] unbound[13632:0] debug: worker request: max UDP reply size modified (4096 to max-udp-size)
+[1798566003] unbound[13632:0] info: respip operate: query unblocked.test. A IN
+[1798566003] unbound[13632:0] debug: validator[module 1] operate: extstate:module_state_initial event:module_event_pass
+[1798566003] unbound[13632:0] info: validator operate: query unblocked.test. A IN
+[1798566003] unbound[13632:0] debug: iterator[module 2] operate: extstate:module_state_initial event:module_event_pass
+[1798566003] unbound[13632:0] info: resolving unblocked.test. A IN
+[1798566003] unbound[13632:0] info: processQueryTargets: unblocked.test. A IN
+[1798566003] unbound[13632:0] info: sending query: unblocked.test. A IN
+[1798566003] unbound[13632:0] debug: sending to target: <.> 127.0.0.1#5454
+[1798566003] unbound[13632:0] debug: cache memory msg=295704 rrset=295704 infra=30544 val=296032
+[1798566003] unbound[13632:0] debug: iterator[module 2] operate: extstate:module_wait_reply event:module_event_reply
+[1798566003] unbound[13632:0] info: iterator operate: query unblocked.test. A IN
+[1798566003] unbound[13632:0] info: response for unblocked.test. A IN
+[1798566003] unbound[13632:0] info: reply from <.> 127.0.0.1#5454
+[1798566003] unbound[13632:0] info: query response was ANSWER
+[1798566003] unbound[13632:0] info: finishing processing for unblocked.test. A IN
+[1798566003] unbound[13632:0] debug: validator[module 1] operate: extstate:module_wait_module event:module_event_moddone
+[1798566003] unbound[13632:0] info: validator operate: query unblocked.test. A IN
+[1798566003] unbound[13632:0] info: respip operate: query unblocked.test. A IN
+[1798566003] unbound[13632:0] debug: cache memory msg=296120 rrset=296094 infra=30985 val=296032
+[1798566003] unbound[13632:0] debug: worker request: max UDP reply size modified (4096 to max-udp-size)

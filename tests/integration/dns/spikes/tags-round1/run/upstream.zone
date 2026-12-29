@@ -1,0 +1,8 @@
+$ORIGIN test.
+$TTL 300
+@ SOA ns.test. hostmaster.test. 1 60 60 300 60
+  NS  ns.test.
+ns  A  198.51.100.53
+blocked.test.  A  198.51.100.1
+other.test.  A  198.51.100.9
+unblocked.test.  A  198.51.100.2
