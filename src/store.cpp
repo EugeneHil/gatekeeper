@@ -46,6 +46,18 @@ CREATE TABLE counters (
     UNIQUE (policy_version, day)
 );)",
       },
+      {
+          // The panel's operator password (ADR 0007): the PBKDF2-HMAC-SHA256
+          // hash, the per-install random salt and the iteration count. One
+          // row; nothing plaintext lands on disk.
+          R"(
+CREATE TABLE operator_credential (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    salt       BLOB    NOT NULL,
+    iterations INTEGER NOT NULL,
+    hash       BLOB    NOT NULL
+);)",
+      },
   };
   return kMigrations;
 }
@@ -72,6 +84,14 @@ class Statement {
   bool bind(int index, std::int64_t value) {
     return sqlite3_bind_int64(handle_, index, value) == SQLITE_OK;
   }
+  // Raw bytes (the operator credential salt and hash), stored as BLOB.
+  bool bind_blob(int index, const std::string& bytes) {
+    return sqlite3_bind_blob(handle_, index, bytes.data(), static_cast<int>(bytes.size()),
+                             SQLITE_TRANSIENT) == SQLITE_OK;
+  }
+
+  // The raw handle for column types Statement does not wrap (BLOB columns).
+  [[nodiscard]] sqlite3_stmt* handle() const { return handle_; }
 
   // False on a database error; |done| tells a finished statement from a row.
   bool step(bool& done, std::string& error) {
@@ -399,6 +419,75 @@ bool PolicyDatabase::prune_counters(int days, const std::string& today, std::int
 
 bool PolicyDatabase::prune_counters(int days, std::int64_t& removed, std::string& error) {
   return prune_counters(days, "", removed, error);
+}
+
+bool PolicyDatabase::set_operator_credential(const OperatorCredential& credential,
+                                             std::string& error) {
+  if (credential.salt.empty()) {
+    error = "the operator credential needs a salt";
+    return false;
+  }
+  if (credential.hash.empty()) {
+    error = "the operator credential needs a hash";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db,
+                      "INSERT INTO operator_credential (id, salt, iterations, hash) "
+                      "VALUES (1, ?, ?, ?) "
+                      "ON CONFLICT (id) DO UPDATE SET salt = excluded.salt, "
+                      "iterations = excluded.iterations, hash = excluded.hash",
+                      error);
+  if (!statement.ready() || !statement.bind_blob(1, credential.salt) ||
+      !statement.bind(2, credential.iterations) || !statement.bind_blob(3, credential.hash) ||
+      !statement.run(error)) {
+    error = error.empty() ? "cannot store the operator credential" : error;
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+bool PolicyDatabase::has_operator_credential(std::string& error) const {
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db, "SELECT COUNT(*) FROM operator_credential", error);
+  bool done = true;
+  if (!statement.ready() || !statement.step(done, error) || done) {
+    error = error.empty() ? "cannot read the operator credential" : error;
+    return false;
+  }
+  error.clear();
+  return statement.integer(0) > 0;
+}
+
+OperatorCredential PolicyDatabase::operator_credential(std::string& error) const {
+  const std::scoped_lock guard(impl_->mutex);
+  OperatorCredential credential;
+  Statement statement(impl_->db,
+                      "SELECT salt, iterations, hash FROM operator_credential WHERE id = 1", error);
+  if (!statement.ready()) {
+    error = error.empty() ? "cannot read the operator credential" : error;
+    return credential;
+  }
+  bool done = true;
+  if (!statement.step(done, error) || done) {
+    return credential;
+  }
+  if (sqlite3_column_type(statement.handle(), 0) != SQLITE_NULL) {
+    const auto* salt = sqlite3_column_blob(statement.handle(), 0);
+    const int salt_size = sqlite3_column_bytes(statement.handle(), 0);
+    if (salt != nullptr && salt_size > 0) {
+      credential.salt.assign(static_cast<const char*>(salt), static_cast<size_t>(salt_size));
+    }
+    credential.iterations = statement.integer(1);
+    const auto* hash = sqlite3_column_blob(statement.handle(), 2);
+    const int hash_size = sqlite3_column_bytes(statement.handle(), 2);
+    if (hash != nullptr && hash_size > 0) {
+      credential.hash.assign(static_cast<const char*>(hash), static_cast<size_t>(hash_size));
+    }
+  }
+  error.clear();
+  return credential;
 }
 
 }  // namespace gatekeeper

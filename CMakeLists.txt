@@ -17,6 +17,11 @@ set(GATEKEEPER_SOURCES
     src/conf_template.cpp
     src/dns_probe.cpp
     src/fs_util.cpp
+    src/panel_http.cpp
+    src/panel_password.cpp
+    src/panel_server.cpp
+    src/panel_session.cpp
+    src/panel_tls.cpp
     src/policy.cpp
     src/policy_store.cpp
     src/process.cpp
@@ -34,7 +39,7 @@ add_library(gatekeeper_lib STATIC ${GATEKEEPER_SOURCES})
 target_include_directories(gatekeeper_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(gatekeeper_lib PUBLIC cxx_std_17)
 target_link_libraries(gatekeeper_lib PUBLIC nlohmann_json::nlohmann_json gatekeeper_sqlite3
-    PRIVATE gatekeeper_warnings)
+    OpenSSL::SSL OpenSSL::Crypto PRIVATE gatekeeper_warnings)
 
 add_executable(gatekeeper src/main.cpp)
 target_include_directories(gatekeeper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

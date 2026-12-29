@@ -1,5 +1,9 @@
 #include "audit_log.hpp"
 
+#include <nlohmann/json.hpp>
+
+using json = nlohmann::json;
+
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -54,6 +58,10 @@ TEST(AuditLogTest, FieldsAreEscapedLikeJsonRequires) {
       << ec.message();
   const std::string content = read_file(path);
   EXPECT_NE(content.find(R"(\"quoted\")"), std::string::npos) << content;
+  const json parsed = json::parse(content, nullptr, false);
+  ASSERT_TRUE(parsed.is_object()) << content;
+  EXPECT_EQ(parsed["detail"], "a \"quoted\" \\\\ value");
+  EXPECT_EQ(parsed["other"], "x");
   EXPECT_EQ(content.find("\n"), content.size() - 1) << "exactly one line: " << content;
   std::error_code remove_ec;
   fs::remove(path, remove_ec);

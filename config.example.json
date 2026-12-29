@@ -1,5 +1,5 @@
 {
-  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the resolver is driven, docs/adr/0005-sqlite-persistence.md for the store and docs/adr/0006-aggregate-counters.md for the counters.",
+  "_comment": "Template with placeholders only. Copy to config.local.json (never committed). Paths are examples; see docs/adr/0001-dns-topology.md for the pilot topology, docs/adr/0002-resolver-selection.md for how the resolver is driven, docs/adr/0005-sqlite-persistence.md for the store and docs/adr/0006-aggregate-counters.md for the counters and docs/adr/0007-web-panel-and-peer-policies.md for the panel.",
   "policy": {
     "sourcePath": "path/to/policy.json"
   },
@@ -40,6 +40,7 @@
     "policySourcePath": "path/to/state/policy.json",
     "pollSeconds": 5,
     "counterRetentionDays": 30,
-    "auditPath": "path/to/state/audit.jsonl"
+    "auditPath": "path/to/state/audit.jsonl",
+    "panel": {"bind": "192.168.137.1", "port": 9444, "stateDir": "path/to/state/panel"}
   }
 }\n
