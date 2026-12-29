@@ -135,11 +135,8 @@ class CountersEndToEnd(unittest.TestCase):
         except subprocess.TimeoutExpired:
             service.kill()
             service.wait(timeout=5)
-        if os.name == "posix":
-            try:
-                self.lab.stop(self.lab.resolver_conf, self.lab.control_ok)
-            except run.LabError:
-                pass
+        # The service leaves the resolver serving; so does this helper. The
+        # resolver stays up for the RPZ probe and tearDown stops it.
 
     def setUp(self):
         if not BIN:
@@ -190,10 +187,6 @@ class CountersEndToEnd(unittest.TestCase):
         try:
             self.wait_until(lambda: self.ask("example.test") == "NXDOMAIN",
                             "the policy never reached the resolver")
-            # Measure before the batch: the stats read resets the resolver's
-            # counters, and the service baselines on its own first poll.
-            rpz_counters = self.resolver_reports_rpz_counters()
-
             # The service's first poll is its baseline; the batch has to
             # land after it, inside one poll interval, so the tick that
             # samples it sees exactly this batch and nothing else. The RPZ
@@ -212,6 +205,10 @@ class CountersEndToEnd(unittest.TestCase):
             # Let the tick that absorbs the batch run while the service is
             # still alive to sample it.
             rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
+            self.stop_service(service)
+            # With the service gone and the resolver still serving, one stats
+            # read tells which counters this resolver version reports.
+            rpz_counters = self.resolver_reports_rpz_counters()
         finally:
             self.stop_service(service)
 
