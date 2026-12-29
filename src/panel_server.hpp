@@ -135,6 +135,8 @@ class PanelServer {
   HttpResponse login_page();
   HttpResponse login_submit(const HttpRequest& request, const std::string& source);
   HttpResponse logout_submit(const HttpRequest& request);
+  HttpResponse get_route(const HttpRequest& request);
+  HttpResponse post_route(const HttpRequest& request);
   HttpResponse password_page();
   HttpResponse password_submit(const HttpRequest& request);
   HttpResponse status_json();

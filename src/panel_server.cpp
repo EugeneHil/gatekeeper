@@ -4,6 +4,7 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstdio>
@@ -677,16 +678,16 @@ bool PanelServer::poll(std::string& error) {
 // unusable. An unusable source cannot be throttled per peer; the panel still
 // answers it (an empty source is exempt in LoginThrottle).
 std::string peer_literal(const sockaddr_storage& peer) {
-  char text[INET6_ADDRSTRLEN] = {0};
+  std::array<char, INET6_ADDRSTRLEN> text{};
   const char* rendered = nullptr;
   if (peer.ss_family == AF_INET) {
     const auto* address = reinterpret_cast<const sockaddr_in*>(&peer);
-    rendered = inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text));
+    rendered = inet_ntop(AF_INET, &address->sin_addr, text.data(), text.size());
   } else if (peer.ss_family == AF_INET6) {
     const auto* address = reinterpret_cast<const sockaddr_in6*>(&peer);
-    rendered = inet_ntop(AF_INET6, &address->sin6_addr, text, sizeof(text));
+    rendered = inet_ntop(AF_INET6, &address->sin6_addr, text.data(), text.size());
   }
-  return rendered != nullptr ? std::string(text) : std::string();
+  return rendered != nullptr ? std::string(text.data()) : std::string();
 }
 
 void PanelServer::accept_new_connections() {
@@ -1183,23 +1184,32 @@ HttpResponse PanelServer::dispatch(const HttpRequest& request, const std::string
     audit("panel.csrf_rejected", {{"route", route->target}});
     return error_response(403, "the CSRF token is missing or wrong");
   }
-  if (request.method == "GET" || request.method == "HEAD") {
-    if (request.target == "/status") {
-      return status_json();
-    }
-    if (request.target == "/counters") {
-      return counters_json();
-    }
-    if (request.target == "/audit") {
-      return audit_json();
-    }
-    return policy_page();
+  return request.method == "POST" ? post_route(request) : get_route(request);
+}
+
+HttpResponse PanelServer::get_route(const HttpRequest& request) {
+  // GET and HEAD read; /password's form is the one GET outside the JSON set.
+  if (request.target == "/status") {
+    return status_json();
   }
+  if (request.target == "/counters") {
+    return counters_json();
+  }
+  if (request.target == "/audit") {
+    return audit_json();
+  }
+  if (request.target == "/password") {
+    return password_page();
+  }
+  return policy_page();
+}
+
+HttpResponse PanelServer::post_route(const HttpRequest& request) {
   if (request.target == "/logout") {
     return logout_submit(request);
   }
   if (request.target == "/password") {
-    return request.method == "GET" ? password_page() : password_submit(request);
+    return password_submit(request);
   }
   return policy_submit(request);
 }
