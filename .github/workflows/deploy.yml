@@ -27,12 +27,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          fetch-depth: 0
       - name: Verify the tag is on main
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          git fetch origin main --quiet
-          git merge-base --is-ancestor "${{ inputs.tag }}" origin/main
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          git checkout --detach "$commit"
       - name: Build (Release)
         shell: pwsh
         run: |
@@ -40,11 +45,15 @@ jobs:
           cmake --build --preset windows-release
       - name: Test (Release)
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: ctest --preset windows-release --output-on-failure
       - name: Stage the artifact
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          $tag = "${{ inputs.tag }}"
+          $tag = $env:RELEASE_TAG
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item build/windows-release/gatekeeper.exe "dist/gatekeeper-$tag-windows-amd64.exe"
           Copy-Item config.example.json "dist/config.example.json"
@@ -52,8 +61,10 @@ jobs:
           Copy-Item docs/runbooks/release.md "dist/RELEASE.md"
       - name: Hash the artifact
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          $tag = "${{ inputs.tag }}"
+          $tag = $env:RELEASE_TAG
           $hash = (Get-FileHash "dist/gatekeeper-$tag-windows-amd64.exe" -Algorithm SHA256).Hash
           "$hash  gatekeeper-$tag-windows-amd64.exe" | Out-File "dist/SHA256SUMS" -Encoding ascii
           Get-Content "dist/SHA256SUMS"
@@ -70,6 +81,8 @@ jobs:
     steps:
       - name: Print the manual checklist this job stands in for
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           cat <<'CHECKLIST'
           The pilot host receives nothing from CI. A human:
