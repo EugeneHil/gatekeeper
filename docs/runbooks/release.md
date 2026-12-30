@@ -46,6 +46,10 @@ for [the pilot runbook](pilot.md).
 2. Keep the previous artifact and the previous database backup; the rollback
    is: stop the service, restore the previous artifact and database files,
    start, run the [pilot verification](pilot.md#3-verification-per-client).
-3. `.github/workflows/deploy.yml` (host deployment) stays unwritten until the
-   ADR 0001 host rows are verified and the owner decides how credentials
-   reach the host; this checklist is what that workflow will encode.
+3. `.github/workflows/deploy.yml` is a draft (`chore/deploy-workflow-draft`):
+   on a manual `workflow_dispatch` for a tag on `main` it builds the Windows
+   artifact, tests it, hashes it and publishes it as a run artifact - nothing
+   more. It holds no credentials, it does not deploy, and it must not run on
+   push or pull requests. The host-side steps stay manual until the ADR 0001
+   host rows are verified and the owner decides how credentials reach the
+   host; the staging job in the draft prints that checklist.

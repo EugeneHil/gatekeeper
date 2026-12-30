@@ -46,7 +46,8 @@ Progress 2026-12-12: the store and the lifecycle are built. [ADR 0005](../../adr
 
 Progress 2026-12-12, continued: the audit trail exists ([`src/audit_log`](../../../src/audit_log.hpp)): one JSON object per line, UTC timestamps, named fields only and no free-form message slot, so a query name or client address has nowhere to land - privacy by construction. The server audits `service.started`, `policy.activated` and `policy.rejected` decisions. [ADR 0007](../../adr/0007-web-panel-and-peer-policies.md) proposes the panel stack (OpenSSL, a minimal self-hosted HTTP layer, session/CSRF discipline, unbound views for per-peer policies) and names the open questions the owner decides; the panel itself is not built yet.
 
-- [ ] Test peer isolation, unknown peers, expired mappings and forged source addresses before implementing per-peer policies. Use unique tunnel addresses bound to WireGuard peers. Start with one opt-in profile.
+- [ ] Verify WireGuard source binding, expired mappings and forged source addresses on the pilot host. Use unique tunnel addresses bound to WireGuard peers. Start with one opt-in profile.
+- [x] Verify per-peer RPZ tags (ADR 0008) with two source addresses, unknown peers and withdrawal in the DNS lab. Confirm the validated activation path and rollback in the resolver tests (PRs #13, #15 and #18).
 - [ ] Add aggregate allow, deny and error counters. Test that raw queries, credentials and client addresses stay out of default logs. Keep administration on the management VPN with authenticated TLS.
 - [ ] Record reconnect, sleep, Wi-Fi to cellular, resolver outage, encrypted DNS bypass and rollback results in docs/runbooks/pilot.md. Restore the original profile and confirm connectivity. Document observed limits before expanding enrollment.
 

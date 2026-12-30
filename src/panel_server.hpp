@@ -42,6 +42,9 @@ struct PanelCallbacks {
   std::function<std::chrono::steady_clock::time_point()> now;
 };
 
+// The panel's password change requires at least this many characters.
+constexpr std::size_t kMinPasswordLength = 12;
+
 enum class PanelState : std::uint8_t { kStopped, kRunning, kFailed };
 
 // The panel server (ADR 0007, points 1-4 and 6): HTTPS with the panel's own
@@ -107,6 +110,7 @@ class PanelServer {
     std::string output;
     std::size_t sent = 0;
     std::chrono::steady_clock::time_point deadline;
+    std::string source;  // the peer address literal, for login throttling
   };
 
   // Closes the TLS layer and the socket of one connection. Best effort: a
@@ -127,11 +131,15 @@ class PanelServer {
   void drive_connection(Connection& connection, bool readable, bool writable, bool& failed);
   void drop_connection(std::size_t index);
   void handle_request(Connection& connection);
-  HttpResponse dispatch(const HttpRequest& request);
+  HttpResponse dispatch(const HttpRequest& request, const std::string& source);
   // The route handlers. They assume the session checks have passed.
   HttpResponse login_page();
-  HttpResponse login_submit(const HttpRequest& request);
+  HttpResponse login_submit(const HttpRequest& request, const std::string& source);
   HttpResponse logout_submit(const HttpRequest& request);
+  HttpResponse get_route(const HttpRequest& request);
+  HttpResponse post_route(const HttpRequest& request);
+  HttpResponse password_page();
+  HttpResponse password_submit(const HttpRequest& request);
   HttpResponse status_json();
   HttpResponse policy_page();
   HttpResponse policy_submit(const HttpRequest& request);
@@ -156,6 +164,7 @@ class PanelServer {
   std::shared_ptr<PolicyDatabase> database_;
   PanelTlsContext tls_;
   SessionManager sessions_;
+  LoginThrottle login_throttle_;
   std::string pending_login_token_;
   std::chrono::steady_clock::time_point pending_login_expires_;
 
