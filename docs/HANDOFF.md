@@ -56,13 +56,14 @@ Since 2026-12-12 the resolver side of activation is built and tested in the lab:
 
 GK-4 store and lifecycle, 2026-12-12: SQLite ([ADR 0005](adr/0005-sqlite-persistence.md), the amalgamation pinned by hash through FetchContent) holds versioned policies and per-day aggregate counters with retention; migrations are forward-only and transactional. `GatekeeperServer` recovers the last good policy from the database on boot, applies source changes atomically (activate on the resolver first, persist only on acceptance), samples counters from `unbound-control stats_noreset` ([ADR 0006](adr/0006-aggregate-counters.md); the lab transcripts record the RPZ counter names per resolver version) and shuts down without taking DNS away. The daemon loop is `gatekeeper serve --config SERVICE.json`. The web panel, per-peer policies and log privacy remain open in GK-4. Since the same day: an append-only audit trail ([`src/audit_log`](../src/audit_log.hpp)) records the service's decisions with no free-form field a query name could slip into, and [ADR 0007](adr/0007-web-panel-and-peer-policies.md) recorded the panel design; the owner accepted it on 2026-12-27 and the panel is built: HTTPS with a first-run self-signed certificate, a bounded HTTP/1.1 subset, one session with CSRF, the operator password as PBKDF2 in schema version two, and the routes status, policy, counters and audit. An operator edit goes through the service's validated activation path; a first run prints the generated operator password to the service's stderr once. Per-peer policies (point 5) are still open. Since 2026-12-27 `prune_counters` takes the day it counts back from (empty means now), so the retention test reads no clock; the clock-bound test had failed CI since 2026-12-20, hidden by the Actions billing block.
 
-### Panel routes and contracts (develop 4bb4c21, 2026-12-29)
+### Panel routes and contracts
 
 All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: close` on every answer, query strings and fragments refused as 400, bodies over the bound as 413. The session cookie is `gk_session` (HttpOnly, SameSite=Strict, Secure, 30 min); every state-changing POST needs the session **and** the per-session `csrf` form field.
 
 | Route | Methods | Before the session | Contract |
 | --- | --- | --- | --- |
-| `/login` | GET, POST | yes | GET: the form with a one-time pre-session token (cookie `gk_login`, echoed as `token`). POST `token`, `password`: 303 to `/status` with a fresh session, or 401 `the password or the login token is wrong` |
+| `/login` | GET, POST | yes | GET: the form with a one-time pre-session token (cookie `gk_login`, echoed as `token`). POST `token`, `password`: 303 to `/status` with a fresh session, or 401 `the password or the login token is wrong`. Five failures lock the source for 15 minutes. A locked source receives 429 |
+| `/password` | GET, POST | no; POST needs CSRF | POST `current_password` and `new_password` (at least 12 characters, different from the current password). Success ends the session and redirects to `/login` |
 | `/logout` | POST | no, CSRF | 303 to `/login`, session ended |
 | `/status` | GET | no | JSON `{panel:"running", bound:"ip:port", tls:true, policy_version:number, session_open:bool}` |
 | `/policy` | GET, POST | no; POST needs CSRF | GET: the form with the policy text. POST `policy` (a policy document): through the service's validated activation path - 303 back on acceptance, 4xx when the resolver or the store refuses; `policy.rejected` lands in the audit |
@@ -71,7 +72,7 @@ All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: cl
 
 Status codes outside the table: 401 `the session is missing or expired` on any non-login route without a session; 403 `the CSRF token is missing or wrong`; 404 `no such route`; 405 for PUT; 400 for another method or a malformed request.
 
-Panel verification on `develop` (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. Auth hardening (login throttling, `/password`) is its own PR (#24).
+Panel verification on `develop` (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. PR #24 adds login throttling and the password change route.
 
 ## GK-5 readiness
 
