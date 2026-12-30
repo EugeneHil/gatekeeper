@@ -2,7 +2,7 @@
 
 ## Start here
 
-The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. Application development starts at GK-2 after PR #1 lands. Read [AGENTS.md](../AGENTS.md), the [service architecture](design/service-architecture.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
+The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. The service and DNS lab are in place. The pilot awaits host verification. Read [AGENTS.md](../AGENTS.md), the [service architecture](design/service-architecture.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
 
 [ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound. A loopback run on macOS with Unbound 1.22.0 passed the resolver checks that need no tunnel; its transcript is in [tests/integration/dns](../tests/integration/dns). Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 on the host before accepting that choice or superseding it.
 
@@ -75,8 +75,8 @@ All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: cl
 
 Status codes outside the table: 401 `the session is missing or expired` on any non-login route without a session; 403 `the CSRF token is missing or wrong`; 404 `no such route`; 405 for PUT; 400 for another method or a malformed request.
 
-Panel verification on `develop` (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. PR #24 adds login throttling and the password change route.
+Panel verification before #16 and #24 (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. PR #24 adds login throttling and the password change route.
 
 ## GK-5 readiness
 
-The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the deploy workflow is intentionally absent until credentials have a design.
+The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the manual artifact workflow (#21) builds and hashes the Windows package. Host deployment awaits a credential design.

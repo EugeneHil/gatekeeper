@@ -92,8 +92,9 @@ boundary; the resolver only sees source addresses.
 self-hosted HTTPS on 9444 (OpenSSL 3, first-run self-signed certificate), a
 bounded HTTP/1.1 subset, one session with CSRF, the operator password as
 PBKDF2-HMAC-SHA256 in the store's schema version two. Routes: `status`,
-`policy`, `counters`, `audit`, plus `login`/`logout`; an operator edit goes
-through the service's validated activation path. The first run prints the
+`policy`, `counters`, `audit`, plus `login`, `logout` and `password`. Five failed logins lock a source for 15 minutes.
+A password change ends the session. A policy edit goes through the service's
+validated activation path. The first run prints the
 generated operator password to the service's stderr once.
 
 ## Stack and dependencies
@@ -115,11 +116,11 @@ Counters come from `unbound-control stats_noreset`
 | Resolver activation, manager, CLI | Built, lab-verified end to end on all three resolver versions |
 | Store (policies, counters, peers), migrations | Built; forward-only, transactional |
 | GatekeeperServer lifecycle | Built; failure paths pinned in [PR #17](https://github.com/EugeneHil/gatekeeper/pull/17) |
-| Web panel | Merged from [PR #12](https://github.com/EugeneHil/gatekeeper/pull/12); auth hardening (throttling, password change) in review |
-| Audit trail | Built; named fields only, no free-form slot for a query name |
+| Web panel | Merged from [PR #12](https://github.com/EugeneHil/gatekeeper/pull/12); login throttling and password changes merged in [PR #24](https://github.com/EugeneHil/gatekeeper/pull/24) |
+| Audit trail | Built; named fields only. [PR #22](https://github.com/EugeneHil/gatekeeper/pull/22) tests log privacy in the DNS lab. |
 | Per-peer policies | Server-level RPZ tags in [PR #13](https://github.com/EugeneHil/gatekeeper/pull/13). The DNS lab tests isolation and withdrawal. |
 | Pilot on the host | Not started; runbooks ready on paper, ADR 0001 host rows unverified |
-| Deploy workflow (GK-5) | Intentionally absent until credentials have a design |
+| Deploy workflow (GK-5) | Manual artifact build and SHA-256 checksums in [PR #21](https://github.com/EugeneHil/gatekeeper/pull/21). Host staging remains manual. |
 
 ## Open questions
 
@@ -127,6 +128,6 @@ Counters come from `unbound-control stats_noreset`
   pilot host.
 - ADRs 0003-0006: Proposed, awaiting the owner's acceptance; ADR 0008 accepted
   for per-peer RPZ tags.
-- Log privacy: the audit trail is clean by construction; the lab test that
-  pins it end to end is in review.
+- Windows counters: the service stores no samples with Unbound 1.26.3.
+  The batch test in [PR #23](https://github.com/EugeneHil/gatekeeper/pull/23) skips this case.
 - The pilot rehearsal runs on the live host with the owner, never unattended.
