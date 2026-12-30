@@ -54,6 +54,20 @@ if SBIN:
 REASON_UNBOUND = "platform: needs Unbound with unbound-checkconf"
 REASON_CONTROL = "platform: needs unbound-control for the statistics read"
 
+
+def find_setup_tool(sbin):
+    """The control-setup tool of this install, or None. The Windows
+    installer ships a .cmd wrapper next to the binaries; the Ubuntu
+    package leaves the script in /usr/sbin while the lab binaries live in
+    their own directory."""
+    suffixes = (".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
+    for directory in (sbin, "/usr/sbin", "/usr/bin"):
+        for suffix in suffixes:
+            candidate = os.path.join(directory, "unbound-control-setup" + suffix)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
 UPSTREAM_ZONE = """$ORIGIN test.
 $TTL 300
 @ SOA ns.test. hostmaster.test. 1 60 60 300 60
@@ -197,8 +211,8 @@ class PerPeerProbe(unittest.TestCase):
         cls.workdir = tempfile.mkdtemp(prefix="gatekeeper-per-peer-probe-")
         unbound = run.Lab.binary(SBIN, "unbound")
         checkconf = run.Lab.binary(SBIN, "unbound-checkconf")
-        setup = os.path.join(SBIN, "unbound-control-setup" + run.EXECUTABLE_SUFFIXES[0])
-        if not os.path.isfile(setup):
+        setup = find_setup_tool(SBIN)
+        if setup is None:
             # The control channel of the counters read needs the generated
             # key pair; without the setup tool the stand cannot run.
             raise unittest.SkipTest("platform: needs unbound-control-setup")
