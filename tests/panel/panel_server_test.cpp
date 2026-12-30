@@ -100,10 +100,10 @@ struct PanelFixture {
   int peers_changes = 0;
   std::string peers_change_error;
 
-  explicit PanelFixture(int port) {
+  PanelFixture() {
     fs::create_directories(dir);
     options.bind_address = "127.0.0.1";
-    options.port = static_cast<std::uint16_t>(port);
+    options.port = 0;
     options.state_dir = dir + "/state";
     fs::create_directories(options.state_dir);
     options.database_path = dir + "/gatekeeper.sqlite";
@@ -130,6 +130,11 @@ struct PanelFixture {
     return callbacks;
   }
 };
+
+int bound_port(const PanelServer& server) {
+  const std::string endpoint = server.bound();
+  return std::stoi(endpoint.substr(endpoint.find(':') + 1));
+}
 
 // Drives the panel's poll loop from a helper thread while the test's client
 // works. The panel itself stays thread-free; the driver stops before the
@@ -344,7 +349,7 @@ std::string csrf_from(const std::string& policy_page) {
 }  // namespace
 
 TEST(PanelServerTest, RefusesToBindAnAbsentInterface) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   fixture.options.bind_address = "203.0.113.7";  // TEST-NET-3, never local
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
@@ -355,16 +360,17 @@ TEST(PanelServerTest, RefusesToBindAnAbsentInterface) {
 }
 
 TEST(PanelServerTest, ServesTlsAndAnswersUnknownPathsWith404) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   ASSERT_EQ(server.state(), PanelState::kRunning);
-  ASSERT_EQ(server.bound(), "127.0.0.1:9444");
+  ASSERT_EQ(server.bound().find("127.0.0.1:"), 0U);
+  ASSERT_GT(bound_port(server), 0);
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string response = client.exchange("GET /nope HTTP/1.1\r\nHost: panel\r\n\r\n");
     EXPECT_EQ(response.substr(0, 9), "HTTP/1.1 ");
     EXPECT_NE(response.find(" 404 "), std::string::npos) << response;
@@ -376,14 +382,14 @@ TEST(PanelServerTest, ServesTlsAndAnswersUnknownPathsWith404) {
 }
 
 TEST(PanelServerTest, PlainHttpOnTheTlsPortIsDropped) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PlainClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     // No TLS handshake, just bytes: the panel closes without an answer.
     EXPECT_FALSE(client.server_replies("GET / HTTP/1.1\r\n\r\n"));
   }
@@ -392,7 +398,7 @@ TEST(PanelServerTest, PlainHttpOnTheTlsPortIsDropped) {
 }
 
 TEST(PanelServerTest, UnauthenticatedReadsAreRejected) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
@@ -400,7 +406,7 @@ TEST(PanelServerTest, UnauthenticatedReadsAreRejected) {
     PanelDriver driver(server);
     for (const std::string& target : {"/status", "/policy", "/counters", "/audit"}) {
       PanelClient client;
-      ASSERT_TRUE(client.connect(9444));
+      ASSERT_TRUE(client.connect(bound_port(server)));
       const std::string response =
           client.exchange("GET " + target + " HTTP/1.1\r\nHost: panel\r\n\r\n");
       EXPECT_NE(response.find(" 401 "), std::string::npos) << target << ": " << response;
@@ -412,7 +418,7 @@ TEST(PanelServerTest, UnauthenticatedReadsAreRejected) {
 }
 
 TEST(PanelServerTest, TheLoginFlowIssuesAndUsesASession) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
@@ -420,7 +426,7 @@ TEST(PanelServerTest, TheLoginFlowIssuesAndUsesASession) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     ASSERT_FALSE(session.empty());
     const std::string status = client.exchange(
@@ -433,14 +439,14 @@ TEST(PanelServerTest, TheLoginFlowIssuesAndUsesASession) {
 }
 
 TEST(PanelServerTest, PolicyEditingNeedsTheSessionAndTheCsrfToken) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     ASSERT_FALSE(session.empty());
 
@@ -476,14 +482,14 @@ TEST(PanelServerTest, PolicyEditingNeedsTheSessionAndTheCsrfToken) {
 }
 
 TEST(PanelServerTest, AnInvalidPolicyIsRefusedBeforeTheSourceChanges) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string policy_page = client.exchange(
         "GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -501,7 +507,7 @@ TEST(PanelServerTest, AnInvalidPolicyIsRefusedBeforeTheSourceChanges) {
 }
 
 TEST(PanelServerTest, TheSessionExpiresOnTheInjectedClock) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   auto now = std::chrono::steady_clock::now();
   PanelCallbacks callbacks = fixture.make_callbacks();
   callbacks.now = [&now] { return now; };
@@ -511,13 +517,13 @@ TEST(PanelServerTest, TheSessionExpiresOnTheInjectedClock) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     client.close();
 
     now += std::chrono::seconds(1900);  // past the half-hour lifetime
     PanelClient expired;
-    ASSERT_TRUE(expired.connect(9444));
+    ASSERT_TRUE(expired.connect(bound_port(server)));
     const std::string response = expired.exchange(
         "GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(response.find(" 401 "), std::string::npos) << response;
@@ -528,7 +534,7 @@ TEST(PanelServerTest, TheSessionExpiresOnTheInjectedClock) {
 }
 
 TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   std::string session;
@@ -536,7 +542,7 @@ TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
     PanelDriver driver(server);
     ASSERT_TRUE(server.start(error)) << error;
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     session = login(client, fixture.provisioned_password);
     const std::string policy_page = client.exchange(
         "GET /policy HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -557,7 +563,7 @@ TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
   {
     PanelDriver driver(server);
     PanelClient after;
-    ASSERT_TRUE(after.connect(9444));
+    ASSERT_TRUE(after.connect(bound_port(server)));
     const std::string stale = after.exchange(
         "GET /status HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
     EXPECT_NE(stale.find(" 401 "), std::string::npos) << stale;
@@ -568,20 +574,20 @@ TEST(PanelServerTest, ARestartEndsTheSessionButKeepsThePolicy) {
 }
 
 TEST(PanelServerTest, MalformedAndOversizedRequestsAreAnswered) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string malformed = client.exchange("NOT A REQUEST AT ALL\r\n\r\n");
     EXPECT_NE(malformed.find(" 400 "), std::string::npos) << malformed;
     client.close();
 
     PanelClient oversized;
-    ASSERT_TRUE(oversized.connect(9444));
+    ASSERT_TRUE(oversized.connect(bound_port(server)));
     // The head alone announces more than the panel accepts; the refusal
     // comes before any body byte is buffered.
     const std::string oversized_response = oversized.exchange(
@@ -591,7 +597,7 @@ TEST(PanelServerTest, MalformedAndOversizedRequestsAreAnswered) {
     oversized.close();
 
     PanelClient wrong_method;
-    ASSERT_TRUE(wrong_method.connect(9444));
+    ASSERT_TRUE(wrong_method.connect(bound_port(server)));
     // The HTTP subset knows GET, HEAD, POST and PUT; anything else is a
     // malformed request before routing happens.
     const std::string wrong =
@@ -604,14 +610,14 @@ TEST(PanelServerTest, MalformedAndOversizedRequestsAreAnswered) {
 }
 
 TEST(PanelServerTest, CountersAndAuditTailAreReadableWithASession) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string counters = client.exchange(
         "GET /counters HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -629,14 +635,14 @@ TEST(PanelServerTest, CountersAndAuditTailAreReadableWithASession) {
 }
 
 TEST(PanelServerTest, RepeatedLoginFailuresLockTheSourceEvenForTheRightPassword) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     // Five wrong passwords, each round through a fresh login token.
     for (int i = 0; i < 5; ++i) {
       const std::string page = client.exchange("GET /login HTTP/1.1\r\nHost: panel\r\n\r\n");
@@ -673,7 +679,7 @@ TEST(PanelServerTest, RepeatedLoginFailuresLockTheSourceEvenForTheRightPassword)
 }
 
 TEST(PanelServerTest, ThePasswordChangeNeedsTheCurrentPasswordAndEndsTheSession) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
@@ -681,7 +687,7 @@ TEST(PanelServerTest, ThePasswordChangeNeedsTheCurrentPasswordAndEndsTheSession)
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     ASSERT_FALSE(session.empty());
 
@@ -743,7 +749,7 @@ TEST(PanelServerTest, ThePasswordChangeNeedsTheCurrentPasswordAndEndsTheSession)
 }
 
 TEST(PanelServerTest, RefusesAWildcardBindAddress) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   fixture.options.bind_address = "0.0.0.0";
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
@@ -753,14 +759,14 @@ TEST(PanelServerTest, RefusesAWildcardBindAddress) {
 }
 
 TEST(PanelServerTest, AnAbsurdContentLengthIsRefusedNotFatal) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     // The length exceeds uint64: the answer is a refusal, never a crash of
     // the daemon that also serves DNS.
     const std::string absurd = client.exchange(
@@ -775,7 +781,7 @@ TEST(PanelServerTest, AnAbsurdContentLengthIsRefusedNotFatal) {
 }
 
 TEST(PanelServerTest, ASilentClientIsDroppedAtItsDeadline) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   auto now = std::chrono::steady_clock::now();
   PanelCallbacks callbacks = fixture.make_callbacks();
   callbacks.now = [&now] { return now; };
@@ -789,18 +795,18 @@ TEST(PanelServerTest, ASilentClientIsDroppedAtItsDeadline) {
     std::vector<std::unique_ptr<PlainClient>> silent;
     for (int i = 0; i < 8; ++i) {
       auto client = std::make_unique<PlainClient>();
-      ASSERT_TRUE(client->connect(9444));
+      ASSERT_TRUE(client->connect(bound_port(server)));
       silent.push_back(std::move(client));
     }
     PlainClient ninth;
-    EXPECT_TRUE(ninth.connect(9444));  // TCP connect succeeds, the panel sheds it
+    EXPECT_TRUE(ninth.connect(bound_port(server)));  // TCP connect succeeds, the panel sheds it
 
     // Past the connection budget every silent client is gone and a new one
     // is accepted again.
     now += std::chrono::seconds(11);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     PlainClient after;
-    EXPECT_TRUE(after.connect(9444));
+    EXPECT_TRUE(after.connect(bound_port(server)));
   }
   std::string shutdown_error;
   ASSERT_TRUE(server.shutdown(shutdown_error));
@@ -846,7 +852,7 @@ std::int64_t store_policy_version(const std::string& database_path, const std::s
 }  // namespace
 
 TEST(PanelServerTest, ThePeersPageListsTheEnrolledPeers) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   const std::int64_t version =
       store_policy_version(fixture.options.database_path,
                            R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})");
@@ -858,7 +864,7 @@ TEST(PanelServerTest, ThePeersPageListsTheEnrolledPeers) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string page = client.exchange("GET /peers HTTP/1.1\r\nHost: panel\r\n\r\n");
     EXPECT_NE(page.find(" 401 "), std::string::npos) << page;  // before the session
     const std::string session = login(client, fixture.provisioned_password);
@@ -874,14 +880,14 @@ TEST(PanelServerTest, ThePeersPageListsTheEnrolledPeers) {
 }
 
 TEST(PanelServerTest, EnrollingAPeerWritesThePeersSourceAndAppliesIt) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -902,7 +908,7 @@ TEST(PanelServerTest, EnrollingAPeerWritesThePeersSourceAndAppliesIt) {
 }
 
 TEST(PanelServerTest, EnrollingAPeerWithAStoredPolicyEmbedsTheDocument) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   const std::int64_t version =
       store_policy_version(fixture.options.database_path,
                            R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})");
@@ -912,7 +918,7 @@ TEST(PanelServerTest, EnrollingAPeerWithAStoredPolicyEmbedsTheDocument) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -935,14 +941,14 @@ TEST(PanelServerTest, EnrollingAPeerWithAStoredPolicyEmbedsTheDocument) {
 }
 
 TEST(PanelServerTest, EnrollingTwiceReplacesThePeersPolicy) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -967,14 +973,14 @@ TEST(PanelServerTest, EnrollingTwiceReplacesThePeersPolicy) {
 }
 
 TEST(PanelServerTest, EnrollingRefusesAnAddressThatIsNotAnIPv4Peer) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -995,14 +1001,14 @@ TEST(PanelServerTest, EnrollingRefusesAnAddressThatIsNotAnIPv4Peer) {
 }
 
 TEST(PanelServerTest, EnrollingRefusesAPolicyVersionTheStoreDoesNotHold) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -1021,14 +1027,14 @@ TEST(PanelServerTest, EnrollingRefusesAPolicyVersionTheStoreDoesNotHold) {
 }
 
 TEST(PanelServerTest, ThePeersRoutesNeedTheCsrfToken) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string body = "address=192.168.137.2&policy=active";
     const std::string refused = client.exchange(
@@ -1048,7 +1054,7 @@ TEST(PanelServerTest, ThePeersRoutesNeedTheCsrfToken) {
 }
 
 TEST(PanelServerTest, WithdrawingAPeerRewritesThePeersSource) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   store_peer(fixture.options.database_path, "192.168.137.2", 0);
   store_peer(fixture.options.database_path, "192.168.137.3", 0);
   PanelServer server(fixture.options, fixture.make_callbacks());
@@ -1057,7 +1063,7 @@ TEST(PanelServerTest, WithdrawingAPeerRewritesThePeersSource) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -1077,14 +1083,14 @@ TEST(PanelServerTest, WithdrawingAPeerRewritesThePeersSource) {
 }
 
 TEST(PanelServerTest, WithdrawingAnUnknownPeerIsRefused) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
   ASSERT_TRUE(server.start(error)) << error;
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -1102,7 +1108,7 @@ TEST(PanelServerTest, WithdrawingAnUnknownPeerIsRefused) {
 }
 
 TEST(PanelServerTest, ARefusedPeersChangeAnswersWithTheServiceDetail) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   fixture.peers_change_error = "the resolver refused the change";
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
@@ -1110,7 +1116,7 @@ TEST(PanelServerTest, ARefusedPeersChangeAnswersWithTheServiceDetail) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string peers_page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
@@ -1131,7 +1137,7 @@ TEST(PanelServerTest, ARefusedPeersChangeAnswersWithTheServiceDetail) {
 }
 
 TEST(PanelServerTest, ThePeersRoutesStayUnknownWithoutAPeersSource) {
-  PanelFixture fixture(9444);
+  PanelFixture fixture;
   fixture.options.peers_source_path.clear();
   PanelServer server(fixture.options, fixture.make_callbacks());
   std::string error;
@@ -1139,7 +1145,7 @@ TEST(PanelServerTest, ThePeersRoutesStayUnknownWithoutAPeersSource) {
   {
     PanelDriver driver(server);
     PanelClient client;
-    ASSERT_TRUE(client.connect(9444));
+    ASSERT_TRUE(client.connect(bound_port(server)));
     const std::string session = login(client, fixture.provisioned_password);
     const std::string page = client.exchange(
         "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
