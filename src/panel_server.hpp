@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,9 @@ struct PanelCallbacks {
   // The sessions' clock; the steady clock when empty.
   std::function<std::chrono::steady_clock::time_point()> now;
 };
+
+// The panel's password change requires at least this many characters.
+constexpr std::size_t kMinPasswordLength = 12;
 
 enum class PanelState : std::uint8_t { kStopped, kRunning, kFailed };
 
@@ -79,9 +83,9 @@ class PanelServer {
   bool shutdown(std::string& error);
 
   [[nodiscard]] PanelState state() const;
-  [[nodiscard]] const std::string& last_error() const;
+  [[nodiscard]] std::string last_error() const;
   // The bound address as "address:port"; empty before start.
-  [[nodiscard]] const std::string& bound() const;
+  [[nodiscard]] std::string bound() const;
 
  private:
   // One open TLS connection and its progress through request and answer.
@@ -106,6 +110,7 @@ class PanelServer {
     std::string output;
     std::size_t sent = 0;
     std::chrono::steady_clock::time_point deadline;
+    std::string source;  // the peer address literal, for login throttling
   };
 
   // Closes the TLS layer and the socket of one connection. Best effort: a
@@ -126,11 +131,15 @@ class PanelServer {
   void drive_connection(Connection& connection, bool readable, bool writable, bool& failed);
   void drop_connection(std::size_t index);
   void handle_request(Connection& connection);
-  HttpResponse dispatch(const HttpRequest& request);
+  HttpResponse dispatch(const HttpRequest& request, const std::string& source);
   // The route handlers. They assume the session checks have passed.
   HttpResponse login_page();
-  HttpResponse login_submit(const HttpRequest& request);
+  HttpResponse login_submit(const HttpRequest& request, const std::string& source);
   HttpResponse logout_submit(const HttpRequest& request);
+  HttpResponse get_route(const HttpRequest& request);
+  HttpResponse post_route(const HttpRequest& request);
+  HttpResponse password_page();
+  HttpResponse password_submit(const HttpRequest& request);
   HttpResponse status_json();
   HttpResponse policy_page();
   HttpResponse policy_submit(const HttpRequest& request);
@@ -145,6 +154,9 @@ class PanelServer {
 
   PanelOptions options_;
   PanelCallbacks callbacks_;
+  // start()/poll()/stop() run on different threads of the service loop, so
+  // the visible state travels under this mutex.
+  mutable std::mutex state_mutex_;
   PanelState state_ = PanelState::kStopped;
   std::string last_error_;
   std::string bound_;
@@ -152,6 +164,7 @@ class PanelServer {
   std::shared_ptr<PolicyDatabase> database_;
   PanelTlsContext tls_;
   SessionManager sessions_;
+  LoginThrottle login_throttle_;
   std::string pending_login_token_;
   std::chrono::steady_clock::time_point pending_login_expires_;
 

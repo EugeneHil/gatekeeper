@@ -79,4 +79,40 @@ bool SessionManager::open_and_unexpired() const {
   return !session_token_.empty() && now_() < expires_at_;
 }
 
+void LoginThrottle::register_failure(const std::string& source,
+                                     std::chrono::steady_clock::time_point now) {
+  if (source.empty()) {
+    return;
+  }
+  Attempt& attempt = attempts_[source];
+  if (attempt.locked_until > now) {
+    // Already locked: the lockout runs from the failure that reached the
+    // limit, not from whatever happens during the lock.
+    return;
+  }
+  ++attempt.failures;
+  if (attempt.failures >= kMaxFailures) {
+    attempt.locked_until = now + kLockout;
+    attempt.failures = 0;
+  }
+}
+
+bool LoginThrottle::is_locked(const std::string& source,
+                              std::chrono::steady_clock::time_point now) const {
+  const auto found = attempts_.find(source);
+  return found != attempts_.end() && found->second.locked_until > now;
+}
+
+std::chrono::seconds LoginThrottle::seconds_remaining(
+    const std::string& source, std::chrono::steady_clock::time_point now) const {
+  const auto found = attempts_.find(source);
+  if (found == attempts_.end() || found->second.locked_until <= now) {
+    return std::chrono::seconds(0);
+  }
+  const auto remaining = found->second.locked_until - now;
+  return std::chrono::duration_cast<std::chrono::seconds>(remaining);
+}
+
+void LoginThrottle::reset(const std::string& source) { attempts_.erase(source); }
+
 }  // namespace gatekeeper
