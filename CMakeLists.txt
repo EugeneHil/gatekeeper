@@ -23,6 +23,8 @@ set(GATEKEEPER_SOURCES
     src/panel_session.cpp
     src/panel_tls.cpp
     src/policy.cpp
+    src/peer_source.cpp
+    src/peer_views.cpp
     src/policy_store.cpp
     src/process.cpp
     src/resolver_activation.cpp
