@@ -182,6 +182,7 @@ UPSTREAM_CONF = """server:
 # the {peer_b} line carries it instead; the tagging rule itself is the
 # same.
 RESOLVER_CONF = """server:
+	extended-statistics: yes
 \tmodule-config: "respip validator iterator"
 \tdefine-tag: "peer-a"
 \tdefine-tag: "peer-b"
