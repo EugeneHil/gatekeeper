@@ -15,6 +15,7 @@
 
 #include "audit_log.hpp"
 #include "fs_util.hpp"
+#include "peer_views.hpp"
 #include "policy.hpp"
 
 #ifdef _WIN32
@@ -255,7 +256,8 @@ struct PanelPage {
 
 HttpResponse simple_page(const PanelPage& page) {
   std::string chrome = R"html(<p><a href="/status">status</a> <a href="/policy">policy</a> )html"
-                       R"html(<a href="/counters">counters</a> <a href="/audit">audit</a>)html";
+                       R"html(<a href="/peers">peers</a> <a href="/counters">counters</a> )html"
+                       R"html(<a href="/audit">audit</a>)html";
   if (!page.csrf_token.empty()) {
     chrome += R"html( <form method="post" action="/logout" style="display:inline">)html"
               R"html(<input type="hidden" name="csrf" value=")html" +
@@ -1119,6 +1121,229 @@ HttpResponse PanelServer::policy_submit(const HttpRequest& request) {
   return simple_page(page);
 }
 
+// --- The peers (ADR 0007, point 5, as amended by ADR 0008) ---
+
+std::string PanelServer::peers_source_json(
+    const std::vector<std::pair<std::string, std::string>>& entries) {
+  json array = json::array();
+  for (const auto& [address, policy_json] : entries) {
+    json entry;
+    entry["address"] = address;
+    // An empty document means "the active policy"; a stored document goes in
+    // normalized, which is what the service's parser reads back.
+    entry["policy"] = policy_json.empty() ? json("active") : json::parse(policy_json);
+    array.push_back(std::move(entry));
+  }
+  return array.dump();
+}
+
+HttpResponse PanelServer::apply_peers_change(const std::string& source, const char* action) {
+  std::error_code ec;
+  write_file_atomic(options_.peers_source_path, source, ec);
+  if (ec) {
+    audit("panel.peers_update", {{"outcome", "store failed"}, {"action", action}});
+    return error_response(500, "the peers source could not be written: " + ec.message());
+  }
+  std::string apply_error;
+  if (callbacks_.on_peers_change == nullptr || !callbacks_.on_peers_change(apply_error)) {
+    // The peers source holds the new text; the next successful service tick
+    // applies it through the validated path. The answer says so instead of
+    // claiming a refusal the next tick may already have undone.
+    audit("panel.peers_update", {{"outcome", "deferred"}, {"action", action}});
+    return error_response(409,
+                          "the service did not apply the peers now; they stay as the "
+                          "peers source (" +
+                              apply_error + ")");
+  }
+  audit("panel.peers_update", {{"outcome", "applied"}, {"action", action}});
+  PanelPage page;
+  page.status = 200;
+  page.title = "Peers applied";
+  page.body_html = R"html(<p>The peers are in force.</p>)html";
+  page.csrf_token = sessions_.csrf_token();
+  return simple_page(page);
+}
+
+HttpResponse PanelServer::peers_page() {
+  std::string error;
+  const std::vector<PeerRow> peers = database_->peers(error);
+  if (!error.empty()) {
+    return error_response(500, "the peers could not be read: " + error);
+  }
+  const std::vector<PolicyRow> versions = database_->policies(error);
+  if (!error.empty()) {
+    return error_response(500, "the policy versions could not be read: " + error);
+  }
+  PanelPage page;
+  page.status = 200;
+  page.title = "Peers";
+  page.csrf_token = sessions_.csrf_token();
+  std::string body = R"html(<h2>Enrolled peers</h2>)html";
+  if (peers.empty()) {
+    body += R"html(<p>No peer is enrolled.</p>)html";
+  } else {
+    body += R"html(<table><tr><th>Address</th><th>Policy</th><th></th></tr>)html";
+    for (const PeerRow& peer : peers) {
+      body += "<tr><td>" + html_escape(peer.address) + "</td><td>";
+      // The store's accepted state; a peer without a version rides the
+      // resolver's active policy.
+      if (peer.policy_version == 0) {
+        body += "the active policy";
+      } else {
+        body += "version " + std::to_string(peer.policy_version);
+      }
+      body += "</td><td>";
+      body += R"html(<form method="post" action="/peers/withdraw" style="display:inline">)html"
+              R"html(<input type="hidden" name="csrf" value=")html" +
+              html_escape(page.csrf_token) +
+              R"html("><input type="hidden" name="address" value=")html" +
+              html_escape(peer.address) +
+              R"html("><input type="submit" value="Withdraw"></form>)html";
+      body += "</td></tr>";
+    }
+    body += "</table>";
+  }
+  body += R"html(<h2>Enrol a peer</h2>)html";
+  body += R"html(<form method="post" action="/peers/enroll">)html"
+          R"html(<input type="hidden" name="csrf" value=")html" +
+          html_escape(page.csrf_token) +
+          R"html("><label>Address<input type="text" name="address"></label>)html"
+          R"html(<label>Policy<select name="policy">)html"
+          R"html(<option value="active">the active policy</option>)html";
+  for (const PolicyRow& version : versions) {
+    body += "<option value=\"version:" + std::to_string(version.version) + "\">version " +
+            std::to_string(version.version) + "</option>";
+  }
+  body += R"html(</select></label><input type="submit" value="Enrol"></form>)html";
+  page.body_html = std::move(body);
+  return simple_page(page);
+}
+
+// The accepted peers as source entries, oldest first. False and |error|
+// filled when a stored document no longer parses.
+bool stored_peer_entries(PolicyDatabase& database,
+                         std::vector<std::pair<std::string, std::string>>& entries,
+                         std::string& error) {
+  const std::vector<PeerRow> peers = database.peers(error);
+  if (!error.empty()) {
+    return false;
+  }
+  entries.clear();
+  entries.reserve(peers.size());
+  for (const PeerRow& peer : peers) {
+    if (peer.policy_version == 0) {
+      entries.emplace_back(peer.address, "");
+      continue;
+    }
+    const PolicyRow stored = database.policy_version(peer.policy_version, error);
+    if (!error.empty()) {
+      return false;
+    }
+    if (stored.version == 0 || json::parse(stored.json, nullptr, false).is_discarded()) {
+      error = "the stored policy of peer " + peer.address + " no longer parses";
+      return false;
+    }
+    entries.emplace_back(peer.address, stored.json);
+  }
+  return true;
+}
+
+// The peer's address becomes an access-control-tag mapping and an RPZ tag,
+// so it must name a specific host: an IPv4 literal, and neither the wildcard
+// nor the broadcast address - the same discipline the panel's own bind
+// follows. False and |error| filled otherwise.
+bool enrollable_peer_address(const std::string& address, std::string& error) {
+  std::string label;
+  if (!peer_label(address, label, error)) {
+    return false;
+  }
+  in_addr parsed{};
+  if (inet_pton(AF_INET, address.c_str(), &parsed) != 1) {
+    error = "a peer address must be an IPv4 literal: " + address;
+    return false;
+  }
+  const auto host = ntohl(parsed.s_addr);
+  if (host == 0 || host == 0xffffffffU) {
+    error = "a peer address must be a specific host, not " + address;
+    return false;
+  }
+  return true;
+}
+
+HttpResponse PanelServer::peers_enroll(const HttpRequest& request) {
+  const std::string address = form_field(request, "address");
+  const std::string choice = form_field(request, "policy");
+  // The same rule peer_views enforces on the source; the service's
+  // validated path stays the authority.
+  std::string error;
+  if (!enrollable_peer_address(address, error)) {
+    audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "enroll"}});
+    return error_response(400, error);
+  }
+  std::string policy_json;
+  if (choice != "active") {
+    const std::string prefix = "version:";
+    if (choice.rfind(prefix, 0) != 0) {
+      audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "enroll"}});
+      return error_response(400, "the policy must be \"active\" or a stored version");
+    }
+    const std::string number_text = choice.substr(prefix.size());
+    std::int64_t version = 0;
+    const auto [end, ec] =
+        std::from_chars(number_text.data(), number_text.data() + number_text.size(), version);
+    if (ec != std::errc() || end != number_text.data() + number_text.size() || version <= 0) {
+      audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "enroll"}});
+      return error_response(400, "no stored policy version " + number_text);
+    }
+    const PolicyRow stored = database_->policy_version(version, error);
+    if (!error.empty() || stored.version == 0 || stored.json.empty() ||
+        json::parse(stored.json, nullptr, false).is_discarded()) {
+      audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "enroll"}});
+      return error_response(400, "no stored policy version " + number_text);
+    }
+    policy_json = stored.json;
+  }
+  std::vector<std::pair<std::string, std::string>> entries;
+  if (!stored_peer_entries(*database_, entries, error)) {
+    return error_response(500, "the accepted peers could not be read: " + error);
+  }
+  // One enrollment per address: the peer layout refuses an address twice, so
+  // a re-enrollment replaces the peer's policy.
+  bool replaced = false;
+  for (auto& [enrolled, policy] : entries) {
+    if (enrolled == address) {
+      policy = policy_json;
+      replaced = true;
+    }
+  }
+  if (!replaced) {
+    entries.emplace_back(address, policy_json);
+  }
+  return apply_peers_change(peers_source_json(entries), "enroll");
+}
+
+HttpResponse PanelServer::peers_withdraw(const HttpRequest& request) {
+  const std::string address = form_field(request, "address");
+  std::string error;
+  if (!enrollable_peer_address(address, error)) {
+    audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "withdraw"}});
+    return error_response(400, error);
+  }
+  std::vector<std::pair<std::string, std::string>> entries;
+  if (!stored_peer_entries(*database_, entries, error)) {
+    return error_response(500, "the accepted peers could not be read: " + error);
+  }
+  const auto enrolled = std::find_if(entries.begin(), entries.end(), [&address](const auto& entry) {
+    return entry.first == address;
+  });
+  if (enrolled == entries.end()) {
+    audit("panel.peers_update", {{"outcome", "invalid"}, {"action", "withdraw"}});
+    return error_response(400, "the peer " + address + " is not enrolled");
+  }
+  entries.erase(enrolled);
+  return apply_peers_change(peers_source_json(entries), "withdraw");
+}
+
 HttpResponse PanelServer::counters_json() const {
   std::string error;
   const std::vector<CounterRow> rows = database_->counters(error);
@@ -1150,21 +1375,29 @@ struct Route {
   bool csrf_on_post;
 };
 
-constexpr std::array<Route, 7> kRoutes{
+constexpr std::array<Route, 10> kRoutes{
     {
         {"/login", true, true, false},
         {"/logout", false, true, true},
         {"/status", true, false, false},
         {"/policy", true, true, true},
+        {"/peers", true, false, false},
+        {"/peers/enroll", false, true, true},
+        {"/peers/withdraw", false, true, true},
         {"/password", true, true, true},
         {"/counters", true, false, false},
         {"/audit", true, false, false},
     },
 };
 
-constexpr const Route* find_route(const std::string& target) {
+constexpr const Route* find_route(const std::string& target, bool peers_enabled) {
   for (const Route& route : kRoutes) {
     if (target == route.target) {
+      // Without a peers source the panel has nothing to write the peer
+      // changes to; the routes do not exist instead of failing later.
+      if (!peers_enabled && target.rfind("/peers", 0) == 0) {
+        return nullptr;
+      }
       return &route;
     }
   }
@@ -1173,7 +1406,7 @@ constexpr const Route* find_route(const std::string& target) {
 }  // namespace
 
 HttpResponse PanelServer::dispatch(const HttpRequest& request, const std::string& source) {
-  const Route* route = find_route(request.target);
+  const Route* route = find_route(request.target, !options_.peers_source_path.empty());
   if (route == nullptr) {
     return error_response(404, "no such route: " + request.target);
   }
@@ -1217,6 +1450,9 @@ HttpResponse PanelServer::get_route(const HttpRequest& request) {
   if (request.target == "/password") {
     return password_page();
   }
+  if (request.target == "/peers") {
+    return peers_page();
+  }
   return policy_page();
 }
 
@@ -1226,6 +1462,12 @@ HttpResponse PanelServer::post_route(const HttpRequest& request) {
   }
   if (request.target == "/password") {
     return password_submit(request);
+  }
+  if (request.target == "/peers/enroll") {
+    return peers_enroll(request);
+  }
+  if (request.target == "/peers/withdraw") {
+    return peers_withdraw(request);
   }
   return policy_submit(request);
 }

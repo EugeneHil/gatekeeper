@@ -90,13 +90,15 @@ std::string read_file(const std::string& path) {
 }
 
 // The panel options for a loopback run: its own state directory, database,
-// policy source and audit trail.
+// policy source, peers source and audit trail.
 struct PanelFixture {
   std::string dir = unique_dir("srv");
   PanelOptions options;
   std::string provisioned_password;
   int policy_changes = 0;
   std::string policy_change_error;
+  int peers_changes = 0;
+  std::string peers_change_error;
 
   explicit PanelFixture(int port) {
     fs::create_directories(dir);
@@ -106,6 +108,7 @@ struct PanelFixture {
     fs::create_directories(options.state_dir);
     options.database_path = dir + "/gatekeeper.sqlite";
     options.policy_source_path = dir + "/policy.json";
+    options.peers_source_path = dir + "/peers.json";
     options.audit_path = dir + "/audit.jsonl";
   }
 
@@ -115,6 +118,11 @@ struct PanelFixture {
       ++policy_changes;
       error = policy_change_error;
       return policy_change_error.empty();
+    };
+    callbacks.on_peers_change = [this](std::string& error) {
+      ++peers_changes;
+      error = peers_change_error;
+      return peers_change_error.empty();
     };
     callbacks.on_provisioned_password = [this](const std::string& password) {
       provisioned_password = password;
@@ -793,6 +801,355 @@ TEST(PanelServerTest, ASilentClientIsDroppedAtItsDeadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     PlainClient after;
     EXPECT_TRUE(after.connect(9444));
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+// The peers panel (ADR 0007, point 5, as amended by ADR 0008): the operator
+// manages the peers source through the panel, and every change goes to the
+// service's validated activation path exactly like a policy edit. The store
+// holds the accepted state, so the page reads it; the source file is what
+// the service applies.
+namespace {
+
+using gatekeeper::PeerRow;
+using gatekeeper::PolicyDatabase;
+
+// Stores one peer with the given policy version (0: rides the active policy).
+void store_peer(const std::string& database_path, const std::string& address,
+                std::int64_t policy_version) {
+  std::string error;
+  const auto database = PolicyDatabase::open(database_path, error);
+  EXPECT_NE(database, nullptr) << error;
+  EXPECT_TRUE(database->migrate(error)) << error;
+  PeerRow peer;
+  peer.address = address;
+  peer.policy_version = policy_version;
+  EXPECT_TRUE(database->set_peer(peer, error)) << error;
+}
+
+// Stores a policy document as a version nobody runs and returns its number.
+std::int64_t store_policy_version(const std::string& database_path, const std::string& document) {
+  std::string error;
+  const auto database = PolicyDatabase::open(database_path, error);
+  EXPECT_NE(database, nullptr) << error;
+  EXPECT_TRUE(database->migrate(error)) << error;
+  std::int64_t version = 0;
+  if (!database->add_policy_version(document, version, error)) {
+    ADD_FAILURE() << error;
+    return 0;
+  }
+  return version;
+}
+
+}  // namespace
+
+TEST(PanelServerTest, ThePeersPageListsTheEnrolledPeers) {
+  PanelFixture fixture(9444);
+  const std::int64_t version =
+      store_policy_version(fixture.options.database_path,
+                           R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})");
+  store_peer(fixture.options.database_path, "192.168.137.2", version);
+  store_peer(fixture.options.database_path, "192.168.137.3", 0);  // rides the active policy
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string page = client.exchange("GET /peers HTTP/1.1\r\nHost: panel\r\n\r\n");
+    EXPECT_NE(page.find(" 401 "), std::string::npos) << page;  // before the session
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string listed = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    EXPECT_NE(listed.find(" 200 "), std::string::npos) << listed;
+    EXPECT_NE(listed.find("192.168.137.2"), std::string::npos) << listed;
+    EXPECT_NE(listed.find("192.168.137.3"), std::string::npos) << listed;
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, EnrollingAPeerWritesThePeersSourceAndAppliesIt) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body = "csrf=" + csrf + "&address=192.168.137.2&policy=active";
+    const std::string applied = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(applied.find(" 200 "), std::string::npos) << applied;
+    EXPECT_EQ(fixture.peers_changes, 1);
+    EXPECT_EQ(read_file(fixture.options.peers_source_path),
+              R"([{"address":"192.168.137.2","policy":"active"}])");
+    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.peers_update"), std::string::npos);
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, EnrollingAPeerWithAStoredPolicyEmbedsTheDocument) {
+  PanelFixture fixture(9444);
+  const std::int64_t version =
+      store_policy_version(fixture.options.database_path,
+                           R"({"version":1,"rules":[{"domain":"example.test","action":"block"}]})");
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body =
+        "csrf=" + csrf + "&address=192.168.137.2&policy=version%3A" + std::to_string(version);
+    const std::string applied = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(applied.find(" 200 "), std::string::npos) << applied;
+    // The stored document travels inside the source, normalized by the JSON
+    // writer (keys sorted), exactly what the service parses back.
+    EXPECT_EQ(
+        read_file(fixture.options.peers_source_path),
+        R"([{"address":"192.168.137.2","policy":{"rules":[{"action":"block","domain":"example.test"}],"version":1}}])");
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, EnrollingTwiceReplacesThePeersPolicy) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string first = "csrf=" + csrf + "&address=192.168.137.2&policy=active";
+    (void)client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(first.size()) + "\r\n\r\n" + first);
+    const std::string second = "csrf=" + csrf + "&address=192.168.137.2&policy=active";
+    (void)client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(second.size()) + "\r\n\r\n" + second);
+    EXPECT_EQ(fixture.peers_changes, 2);
+    // One entry, not two: the address is enrolled once and the peer layout
+    // refuses an address twice.
+    EXPECT_EQ(read_file(fixture.options.peers_source_path),
+              R"([{"address":"192.168.137.2","policy":"active"}])");
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, EnrollingRefusesAnAddressThatIsNotAnIPv4Peer) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    for (const std::string& address : {"not-an-ip", "192.168.137.999", "0.0.0.0", "::1"}) {
+      const std::string body = "csrf=" + csrf + "&address=" + address + "&policy=active";
+      const std::string refused = client.exchange(
+          "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+      EXPECT_NE(refused.find(" 400 "), std::string::npos) << address << ": " << refused;
+    }
+    EXPECT_EQ(fixture.peers_changes, 0);
+    EXPECT_TRUE(read_file(fixture.options.peers_source_path).empty());
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, EnrollingRefusesAPolicyVersionTheStoreDoesNotHold) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body = "csrf=" + csrf + "&address=192.168.137.2&policy=version%3A99";
+    const std::string refused = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(refused.find(" 400 "), std::string::npos) << refused;
+    EXPECT_EQ(fixture.peers_changes, 0);
+    EXPECT_TRUE(read_file(fixture.options.peers_source_path).empty());
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, ThePeersRoutesNeedTheCsrfToken) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string body = "address=192.168.137.2&policy=active";
+    const std::string refused = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(refused.find(" 403 "), std::string::npos) << refused;
+    const std::string withdrawn = client.exchange(
+        "POST /peers/withdraw HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(withdrawn.find(" 403 "), std::string::npos) << withdrawn;
+    EXPECT_EQ(fixture.peers_changes, 0);
+    EXPECT_NE(read_file(fixture.options.audit_path).find("panel.csrf_rejected"), std::string::npos);
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, WithdrawingAPeerRewritesThePeersSource) {
+  PanelFixture fixture(9444);
+  store_peer(fixture.options.database_path, "192.168.137.2", 0);
+  store_peer(fixture.options.database_path, "192.168.137.3", 0);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body = "csrf=" + csrf + "&address=192.168.137.2";
+    const std::string applied = client.exchange(
+        "POST /peers/withdraw HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(applied.find(" 200 "), std::string::npos) << applied;
+    EXPECT_EQ(fixture.peers_changes, 1);
+    EXPECT_EQ(read_file(fixture.options.peers_source_path),
+              R"([{"address":"192.168.137.3","policy":"active"}])");
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, WithdrawingAnUnknownPeerIsRefused) {
+  PanelFixture fixture(9444);
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body = "csrf=" + csrf + "&address=192.168.137.9";
+    const std::string refused = client.exchange(
+        "POST /peers/withdraw HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(refused.find(" 400 "), std::string::npos) << refused;
+    EXPECT_EQ(fixture.peers_changes, 0);
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, ARefusedPeersChangeAnswersWithTheServiceDetail) {
+  PanelFixture fixture(9444);
+  fixture.peers_change_error = "the resolver refused the change";
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string peers_page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    const std::string csrf = csrf_from(peers_page);
+    const std::string body = "csrf=" + csrf + "&address=192.168.137.2&policy=active";
+    const std::string deferred = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(deferred.find(" 409 "), std::string::npos) << deferred;
+    EXPECT_NE(deferred.find("the resolver refused the change"), std::string::npos) << deferred;
+    // The peers source holds the new text; the next successful tick applies it.
+    EXPECT_EQ(read_file(fixture.options.peers_source_path),
+              R"([{"address":"192.168.137.2","policy":"active"}])");
+    client.close();
+  }
+  std::string shutdown_error;
+  ASSERT_TRUE(server.shutdown(shutdown_error));
+}
+
+TEST(PanelServerTest, ThePeersRoutesStayUnknownWithoutAPeersSource) {
+  PanelFixture fixture(9444);
+  fixture.options.peers_source_path.clear();
+  PanelServer server(fixture.options, fixture.make_callbacks());
+  std::string error;
+  ASSERT_TRUE(server.start(error)) << error;
+  {
+    PanelDriver driver(server);
+    PanelClient client;
+    ASSERT_TRUE(client.connect(9444));
+    const std::string session = login(client, fixture.provisioned_password);
+    const std::string page = client.exchange(
+        "GET /peers HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session + "\r\n\r\n");
+    EXPECT_NE(page.find(" 404 "), std::string::npos) << page;
+    const std::string body = "address=192.168.137.2&policy=active";
+    const std::string enrolled = client.exchange(
+        "POST /peers/enroll HTTP/1.1\r\nHost: panel\r\nCookie: gk_session=" + session +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    EXPECT_NE(enrolled.find(" 404 "), std::string::npos) << enrolled;
+    client.close();
   }
   std::string shutdown_error;
   ASSERT_TRUE(server.shutdown(shutdown_error));
