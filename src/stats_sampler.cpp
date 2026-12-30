@@ -76,6 +76,13 @@ std::map<CounterAction, std::int64_t> StatsSampler::absorb(const std::string& st
   std::istringstream lines(stats);
   std::string line;
   while (std::getline(lines, line)) {
+    // unbound-control.exe on Windows writes its report through the console
+    // in text mode, so the captured lines end CR LF. The CR belongs to the
+    // line break, not the value: without this strip every integer check
+    // fails, every delta is zero and the service stores nothing.
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
     std::string key;
     std::int64_t value = 0;
     if (parse_entry(line, key, value)) {
