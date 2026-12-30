@@ -8,11 +8,34 @@ permissions:
   contents: read
 jobs:
   repository:
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Detect documentation-only changes
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+
+          diff = subprocess.run(
+              ["git", "diff", "--no-renames", "--name-only", "-z", os.environ["BASE_SHA"], "HEAD", "--"],
+              stdout=subprocess.PIPE,
+          )
+          paths = diff.stdout.split(b"\0")[:-1]
+          if diff.returncode == 0 and paths and all(
+              path.startswith(b"docs/") and path.endswith(b".md") for path in paths
+          ):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("docs_only=true", file=output)
+          PY
       - name: Check contribution rules
         run: |
           git diff --check "${{ github.event.pull_request.base.sha || 'HEAD^' }}" HEAD
@@ -23,6 +46,8 @@ jobs:
           PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature/GK-2-test python tooling/github/check_push.py
           if [[ "$GITHUB_BASE_REF" == main ]]; then test "$GITHUB_HEAD_REF" = develop; fi
   build-windows:
+    needs: repository
+    if: github.event_name != 'pull_request' || needs.repository.outputs.docs_only != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -62,6 +87,8 @@ jobs:
       - name: Test (Release)
         run: ctest --preset windows-release
   build-macos:
+    needs: repository
+    if: github.event_name != 'pull_request' || needs.repository.outputs.docs_only != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
