@@ -130,6 +130,4 @@ Counters come from `unbound-control stats_noreset`
   pilot host.
 - ADRs 0003-0006: Proposed, awaiting the owner's acceptance; ADR 0008 accepted
   for per-peer RPZ tags.
-- Windows counters: the service stores no samples with Unbound 1.26.3.
-  The batch test in [PR #23](https://github.com/EugeneHil/gatekeeper/pull/23) skips this case.
 - The pilot rehearsal runs on the live host with the owner, never unattended.
