@@ -53,20 +53,75 @@ if SBIN:
 
 REASON_UNBOUND = "platform: needs Unbound with unbound-checkconf"
 REASON_CONTROL = "platform: needs unbound-control for the statistics read"
+REASON_OPENSSL = "platform: needs openssl for the control channel certificates"
 
 
-def find_setup_tool(sbin):
-    """The control-setup tool of this install, or None. The Windows
-    installer ships a .cmd wrapper next to the binaries; the Ubuntu
-    package leaves the script in /usr/sbin while the lab binaries live in
-    their own directory."""
-    suffixes = (".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
-    for directory in (sbin, "/usr/sbin", "/usr/bin"):
-        for suffix in suffixes:
-            candidate = os.path.join(directory, "unbound-control-setup" + suffix)
-            if os.path.isfile(candidate):
-                return candidate
-    return None
+def create_control_certificates(workdir):
+    """The lab's way of building the control key pair, with openssl alone.
+
+    unbound-control-setup is not used: its Windows .cmd wrapper runs every
+    step as (command || echo) && exit 1, so a successful step exits 1 and
+    a failing one prints. The lab (run.py) calls openssl itself; this
+    stand repeats those steps with the same file names and configs.
+    """
+    openssl = shutil.which("openssl")
+    if not openssl:
+        raise unittest.SkipTest(REASON_OPENSSL)
+
+    server_request = """[req]
+default_bits=3072
+default_md=sha256
+prompt=no
+distinguished_name=req_distinguished_name
+x509_extensions=v3_ca
+[req_distinguished_name]
+commonName=unbound
+[v3_ca]
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always,issuer:always
+basicConstraints=critical,CA:TRUE,pathlen:0
+subjectAltName=DNS:unbound
+"""
+    client_request = """[req]
+default_bits=3072
+default_md=sha256
+prompt=no
+distinguished_name=req_distinguished_name
+req_extensions=v3_req
+[req_distinguished_name]
+commonName=unbound-control
+[v3_req]
+basicConstraints=critical,CA:FALSE
+subjectAltName=DNS:unbound-control
+"""
+    def openssl_run(*arguments, stdin=None):
+        done = subprocess.run(
+            [openssl] + list(arguments), cwd=workdir, input=stdin,
+            capture_output=True, timeout=60,
+        )
+        if done.returncode != 0:
+            detail = done.stderr.decode("utf-8", "replace").strip()
+            raise AssertionError("openssl %s failed: %s" % (arguments[0], detail[:300]))
+        return done.stdout
+
+    for name, text in (("server.cnf", server_request), ("client.cnf", client_request)):
+        with open(os.path.join(workdir, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    for key in ("unbound_server.key", "unbound_control.key"):
+        openssl_run("genrsa", "-out", key, "3072")
+    openssl_run("req", "-new", "-x509", "-key", "unbound_server.key",
+                "-config", "server.cnf", "-days", "7200", "-out", "unbound_server.pem")
+    openssl_run("x509", "-addtrust", "serverAuth", "-in", "unbound_server.pem",
+                "-out", "unbound_server_trust.pem")
+    request = openssl_run("req", "-new", "-config", "client.cnf", "-key", "unbound_control.key")
+    openssl_run(
+        "x509", "-req", "-days", "7200", "-CA", "unbound_server_trust.pem",
+        "-CAkey", "unbound_server.key", "-CAcreateserial", "-sha256",
+        "-extfile", "client.cnf", "-extensions", "v3_req",
+        "-out", "unbound_control.pem", stdin=request,
+    )
+    os.remove(os.path.join(workdir, "unbound_server_trust.pem"))
+    os.remove(os.path.join(workdir, "unbound_server_trust.srl"))
 
 UPSTREAM_ZONE = """$ORIGIN test.
 $TTL 300
@@ -211,11 +266,6 @@ class PerPeerProbe(unittest.TestCase):
         cls.workdir = tempfile.mkdtemp(prefix="gatekeeper-per-peer-probe-")
         unbound = run.Lab.binary(SBIN, "unbound")
         checkconf = run.Lab.binary(SBIN, "unbound-checkconf")
-        setup = find_setup_tool(SBIN)
-        if setup is None:
-            # The control channel of the counters read needs the generated
-            # key pair; without the setup tool the stand cannot run.
-            raise unittest.SkipTest("platform: needs unbound-control-setup")
         PORTS["resolver"] = free_port("127.0.0.1")
         PORTS["upstream"] = free_port("127.0.0.1")
         PORTS["control"] = free_port("127.0.0.1")
@@ -250,12 +300,10 @@ class PerPeerProbe(unittest.TestCase):
         for name, text in files.items():
             with open(os.path.join(cls.workdir, name), "w", encoding="utf-8") as handle:
                 handle.write(text)
-        # The control channel needs its key material; the stand generates the
-        # standard pair in the workdir before checkconf reads the config.
-        subprocess.run(
-            [setup, "-d", cls.workdir],
-            capture_output=True, universal_newlines=True, timeout=30, check=True,
-        )
+        # The control channel needs its key material; the stand generates
+        # the standard pair with openssl alone, the way the lab does, so no
+        # platform-specific setup script is involved.
+        create_control_certificates(cls.workdir)
         rendered = subprocess.run(
             [checkconf, "-o", "directory", os.path.join(cls.workdir, "resolver.conf")],
             capture_output=True, universal_newlines=True, timeout=30,
@@ -278,18 +326,20 @@ class PerPeerProbe(unittest.TestCase):
 
     @classmethod
     def start(cls, conf, unbound):
-        process = subprocess.Popen(
-            [unbound, "-d", "-c", conf],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        errors = os.path.join(cls.workdir, os.path.basename(conf) + ".stderr")
+        with open(errors, "wb") as sink:
+            process = subprocess.Popen([unbound, "-d", "-c", conf], stdout=subprocess.DEVNULL, stderr=sink)
         cls.processes.append(process)
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
             pass
         if process.returncode not in (None, 0):
+            with open(errors, "rb") as source:
+                detail = source.read().decode("utf-8", "replace").strip()
             raise AssertionError(
-                "%s exited with code %s" % (os.path.basename(conf), process.returncode)
+                "%s exited with code %s: %s"
+                % (os.path.basename(conf), process.returncode, detail[-800:])
             )
 
     @classmethod
@@ -371,6 +421,9 @@ class PerPeerProbe(unittest.TestCase):
         baseline = self.stats_noreset()
         self.assertIsNotNone(baseline, "the control channel never answered")
         for _ in range(3):
+            # One action per zone kind: base.test is the untagged zone's
+            # block, the peer names are the tagged zones' blocks.
+            self.ask(self.peer_a, "base.test")
             self.ask(self.peer_a, "peer-a-only.test")
             self.ask(self.peer_b, "peer-b-only.test")
             self.ask(self.peer_a, "plain.test")
@@ -403,6 +456,8 @@ class PerPeerProbe(unittest.TestCase):
         # Every moved key is an aggregate the sampler already reads or a
         # resolver-internal aggregate; print them for the spike transcript.
         print("SPIKE per-peer probe: moved counters: %r" % moved)
+        rpz = {key: value for key, value in post.items() if "rpz" in key.lower()}
+        print("SPIKE per-peer probe: rpz keys after the batch: %r" % rpz)
 
 
 if __name__ == "__main__":
