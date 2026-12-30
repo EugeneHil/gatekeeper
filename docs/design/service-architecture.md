@@ -92,9 +92,11 @@ boundary; the resolver only sees source addresses.
 self-hosted HTTPS on 9444 (OpenSSL 3, first-run self-signed certificate), a
 bounded HTTP/1.1 subset, one session with CSRF, the operator password as
 PBKDF2-HMAC-SHA256 in the store's schema version two. Routes: `status`,
-`policy`, `counters`, `audit`, plus `login`, `logout` and `password`. Five failed logins lock a source for 15 minutes.
-A password change ends the session. A policy edit goes through the service's
-validated activation path. The first run prints the
+`policy`, `peers` (list, enrol, withdraw - present only while the service
+config carries a peers source), `counters`, `audit`, plus `login`, `logout`
+and `password`. Five failed logins lock a source for 15 minutes.
+A password change ends the session. A policy or peers edit goes through the
+service's validated activation path. The first run prints the
 generated operator password to the service's stderr once.
 
 ## Stack and dependencies
