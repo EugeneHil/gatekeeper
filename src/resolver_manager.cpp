@@ -81,6 +81,11 @@ bool ResolverManager::ensure_running() {
 }
 
 ActivationOutcome ResolverManager::activate(const std::shared_ptr<const Policy>& policy) {
+  return activate(policy, {});
+}
+
+ActivationOutcome ResolverManager::activate(const std::shared_ptr<const Policy>& policy,
+                                            const std::vector<PeerPolicy>& peers) {
   const std::scoped_lock guard(mutex_);
   if (policy == nullptr) {
     ActivationOutcome outcome;
@@ -94,7 +99,7 @@ ActivationOutcome ResolverManager::activate(const std::shared_ptr<const Policy>&
     outcome.detail = "the resolver is not available: " + last_error_;
     return outcome;
   }
-  const ActivationOutcome done = activator_.activate(*policy, serial_);
+  const ActivationOutcome done = activator_.activate(*policy, peers, serial_);
   if (done.accepted) {
     ++serial_;
   }

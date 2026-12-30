@@ -25,6 +25,15 @@ struct PolicyRow {
   std::string activated_at;  // UTC timestamp, empty when never activated
 };
 
+// One enrolled peer (ADR 0007, point 5): the tunnel address the peer is
+// allowed to query from, an optional policy version the peer runs (0: the
+// active policy), and the enrolment state.
+struct PeerRow {
+  std::string address;
+  std::int64_t policy_version = 0;
+  bool enrolled = true;
+};
+
 // The panel's operator password record (ADR 0007): PBKDF2-HMAC-SHA256 over
 // the password with a per-install random salt. Raw bytes; no plaintext
 // password ever reaches this struct.
@@ -58,6 +67,14 @@ class PolicyDatabase {
   // call; the store keeps the text verbatim.
   bool save_policy(const std::string& json, std::string& error);
 
+  // Stores the policy JSON as a version nobody runs yet and reports its
+  // number in |version|: a peer's reference (ADR 0007, point 5). The active
+  // policy does not move.
+  bool add_policy_version(const std::string& json, std::int64_t& version, std::string& error);
+
+  // One stored version, or a row with version 0 and no text when there is none.
+  [[nodiscard]] PolicyRow policy_version(std::int64_t version, std::string& error) const;
+
   // The active policy version, or a row with version 0 when there is none.
   // This is what the service loads after a restart.
   [[nodiscard]] PolicyRow latest_policy(std::string& error) const;
@@ -90,6 +107,12 @@ class PolicyDatabase {
   // Runs one SQL statement against the open connection. A test hook; the
   // service goes through the typed methods only.
   bool execute(const std::string& sql, std::string& error);
+
+  // The enrolled peers (ADR 0007, point 5), oldest first. A second write for
+  // an address replaces that row. A peer without an address is rejected.
+  bool set_peer(const PeerRow& peer, std::string& error);
+  [[nodiscard]] std::vector<PeerRow> peers(std::string& error) const;
+  bool remove_peer(const std::string& address, std::string& error);
 
  private:
   PolicyDatabase();
