@@ -4,6 +4,7 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstdio>
@@ -687,9 +688,28 @@ bool PanelServer::poll(std::string& error) {
   return true;
 }
 
+// The peer address as a literal, or empty when getpeername-shaped data is
+// unusable. An unusable source cannot be throttled per peer; the panel still
+// answers it (an empty source is exempt in LoginThrottle).
+std::string peer_literal(const sockaddr_storage& peer) {
+  std::array<char, INET6_ADDRSTRLEN> text{};
+  const char* rendered = nullptr;
+  if (peer.ss_family == AF_INET) {
+    const auto* address = reinterpret_cast<const sockaddr_in*>(&peer);
+    rendered = inet_ntop(AF_INET, &address->sin_addr, text.data(), text.size());
+  } else if (peer.ss_family == AF_INET6) {
+    const auto* address = reinterpret_cast<const sockaddr_in6*>(&peer);
+    rendered = inet_ntop(AF_INET6, &address->sin6_addr, text.data(), text.size());
+  }
+  return rendered != nullptr ? std::string(text.data()) : std::string();
+}
+
 void PanelServer::accept_new_connections() {
   while (true) {
-    const SocketFd fd = accept(static_cast<SocketFd>(listener_), nullptr, nullptr);
+    sockaddr_storage peer{};
+    socklen_t peer_length = sizeof(peer);
+    const SocketFd fd =
+        accept(static_cast<SocketFd>(listener_), reinterpret_cast<sockaddr*>(&peer), &peer_length);
     if (fd == kInvalidFd) {
       return;  // nothing pending (the socket is non-blocking)
     }
@@ -708,6 +728,7 @@ void PanelServer::accept_new_connections() {
     SSL_set_fd(connection->ssl.get(), static_cast<int>(fd));
     SSL_set_accept_state(connection->ssl.get());
     connection->deadline = callbacks_.now() + kConnectionBudget;
+    connection->source = peer_literal(peer);
     set_non_blocking(fd);
     connections_.push_back(std::move(connection));
   }
@@ -842,7 +863,7 @@ void PanelServer::handle_request(Connection& connection) {
     connection.stage = Connection::Stage::kWriting;
     return;
   }
-  const HttpResponse response = dispatch(request);
+  const HttpResponse response = dispatch(request, connection.source);
   connection.output = http_response(response);
   if (request.method == "HEAD") {
     // The body is stated in Content-Length but not sent.
@@ -919,7 +940,17 @@ HttpResponse PanelServer::login_page() {
   return response;
 }
 
-HttpResponse PanelServer::login_submit(const HttpRequest& request) {
+HttpResponse PanelServer::login_submit(const HttpRequest& request, const std::string& source) {
+  const std::chrono::steady_clock::time_point now = callbacks_.now();
+  // A locked source is refused before any password work happens: the
+  // verification cost is part of what a password-guessing flood costs.
+  if (login_throttle_.is_locked(source, now)) {
+    audit("panel.throttled", {{"outcome", "locked"}});
+    HttpResponse response = error_response(429, "too many failed logins; try again later");
+    const std::chrono::seconds remaining = login_throttle_.seconds_remaining(source, now);
+    response.headers.emplace_back("Retry-After", std::to_string(remaining.count()));
+    return response;
+  }
   const std::string header = request.header("cookie");
   const std::string want = "gk_login=";
   std::string login_cookie;
@@ -939,12 +970,15 @@ HttpResponse PanelServer::login_submit(const HttpRequest& request) {
                         login_cookie == pending_login_token_ && form_token == pending_login_token_;
   pending_login_token_.clear();
 
-  const OperatorCredential credential = database_->operator_credential(last_error_);
+  std::string credential_error;
+  const OperatorCredential credential = database_->operator_credential(credential_error);
   std::string verify_error;
   if (!token_ok || !verify_operator_password(password, credential, verify_error)) {
+    login_throttle_.register_failure(source, now);
     audit("panel.login", {{"outcome", "refused"}});
     return error_response(401, "the password or the login token is wrong");
   }
+  login_throttle_.reset(source);
 
   SessionTokens tokens;
   std::string error;
@@ -956,6 +990,59 @@ HttpResponse PanelServer::login_submit(const HttpRequest& request) {
   response.headers.emplace_back("Set-Cookie", "gk_session=" + tokens.session +
                                                   "; HttpOnly; SameSite=Strict; Secure; "
                                                   "Path=/; Max-Age=1800");
+  response.headers.emplace_back(
+      "Set-Cookie", "gk_login=; HttpOnly; SameSite=Strict; Secure; Path=/login; Max-Age=0");
+  return response;
+}
+
+HttpResponse PanelServer::password_page() {
+  PanelPage page;
+  page.status = 200;
+  page.title = "Change the operator password";
+  page.csrf_token = sessions_.csrf_token();
+  page.body_html =
+      R"html(<form method="post" action="/password">)html"
+      R"html(<input type="hidden" name="csrf" value=")html" +
+      page.csrf_token +
+      R"html("><label>Current password<input type="password" name="current_password"></label>)html"
+      R"html(<label>New password (at least 12 characters)<input type="password" name="new_password"></label>)html"
+      R"html(<button type="submit">Change</button></form>)html";
+  return simple_page(page);
+}
+
+HttpResponse PanelServer::password_submit(const HttpRequest& request) {
+  const std::string current = form_field(request, "current_password");
+  const std::string replacement = form_field(request, "new_password");
+  std::string credential_error;
+  const OperatorCredential credential = database_->operator_credential(credential_error);
+  std::string verify_error;
+  if (!verify_operator_password(current, credential, verify_error)) {
+    audit("panel.password_change", {{"outcome", "refused"}});
+    return error_response(401, "the current password is wrong");
+  }
+  // The record's rules: long enough to survive guessing, and not a
+  // restatement of the password it replaces.
+  if (replacement.size() < kMinPasswordLength) {
+    return error_response(400, "the new password is too short (at least 12 characters)");
+  }
+  if (replacement == current) {
+    return error_response(400, "the new password must differ from the current one");
+  }
+  OperatorCredential updated;
+  if (!hash_operator_password(replacement, kOperatorPbkdf2Iterations, updated, credential_error)) {
+    return error_response(500, "the password could not be hashed");
+  }
+  if (!database_->set_operator_credential(updated, credential_error)) {
+    return error_response(500, "the password could not be stored");
+  }
+  // The credential changed, so every session it authenticated is over: the
+  // operator signs in again with the new password, and a session an
+  // attacker may have copied dies with the old credential.
+  sessions_.end();
+  audit("panel.password_changed", {{"outcome", "accepted"}});
+  HttpResponse response = redirect_to("/login");
+  response.headers.emplace_back(
+      "Set-Cookie", "gk_session=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0");
   response.headers.emplace_back(
       "Set-Cookie", "gk_login=; HttpOnly; SameSite=Strict; Secure; Path=/login; Max-Age=0");
   return response;
@@ -1063,12 +1150,13 @@ struct Route {
   bool csrf_on_post;
 };
 
-constexpr std::array<Route, 6> kRoutes{
+constexpr std::array<Route, 7> kRoutes{
     {
         {"/login", true, true, false},
         {"/logout", false, true, true},
         {"/status", true, false, false},
         {"/policy", true, true, true},
+        {"/password", true, true, true},
         {"/counters", true, false, false},
         {"/audit", true, false, false},
     },
@@ -1084,7 +1172,7 @@ constexpr const Route* find_route(const std::string& target) {
 }
 }  // namespace
 
-HttpResponse PanelServer::dispatch(const HttpRequest& request) {
+HttpResponse PanelServer::dispatch(const HttpRequest& request, const std::string& source) {
   const Route* route = find_route(request.target);
   if (route == nullptr) {
     return error_response(404, "no such route: " + request.target);
@@ -1101,7 +1189,7 @@ HttpResponse PanelServer::dispatch(const HttpRequest& request) {
   }
   // Login is the one route before any session exists.
   if (request.target == "/login") {
-    return request.method == "GET" ? login_page() : login_submit(request);
+    return request.method == "GET" ? login_page() : login_submit(request, source);
   }
   const bool authenticated = sessions_.session_is_valid(session_cookie(request));
   if (!authenticated) {
@@ -1112,20 +1200,32 @@ HttpResponse PanelServer::dispatch(const HttpRequest& request) {
     audit("panel.csrf_rejected", {{"route", route->target}});
     return error_response(403, "the CSRF token is missing or wrong");
   }
-  if (request.method == "GET" || request.method == "HEAD") {
-    if (request.target == "/status") {
-      return status_json();
-    }
-    if (request.target == "/counters") {
-      return counters_json();
-    }
-    if (request.target == "/audit") {
-      return audit_json();
-    }
-    return policy_page();
+  return request.method == "POST" ? post_route(request) : get_route(request);
+}
+
+HttpResponse PanelServer::get_route(const HttpRequest& request) {
+  // GET and HEAD read; /password's form is the one GET outside the JSON set.
+  if (request.target == "/status") {
+    return status_json();
   }
+  if (request.target == "/counters") {
+    return counters_json();
+  }
+  if (request.target == "/audit") {
+    return audit_json();
+  }
+  if (request.target == "/password") {
+    return password_page();
+  }
+  return policy_page();
+}
+
+HttpResponse PanelServer::post_route(const HttpRequest& request) {
   if (request.target == "/logout") {
     return logout_submit(request);
+  }
+  if (request.target == "/password") {
+    return password_submit(request);
   }
   return policy_submit(request);
 }
