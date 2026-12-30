@@ -77,6 +77,24 @@ TEST(StatsSamplerTest, TheFirstAbsorbProducesNoDelta) {
   EXPECT_TRUE(sampler.counts_deny());
 }
 
+TEST(StatsSamplerTest, CountsTheSameWhenAWindowsConsoleWritesCRLFLineEndings) {
+  // unbound-control.exe on Windows writes its report through the console in
+  // text mode, so every line ends CR LF. The captured report must count
+  // exactly as its LF twin does; a rejected CR ending silently turns every
+  // delta into zero and the service stores nothing.
+  StatsSampler sampler;
+  (void)sampler.absorb(kModernStats);  // baseline only
+  const std::map<CounterAction, std::int64_t> delta = sampler.absorb(
+      "total.num.queries=18\r\ntotal.num.query.rpz.nxdomain=5\r\n"
+      "total.num.answer.rcode.SERVFAIL=2\r\n");
+  EXPECT_EQ(delta.at(CounterAction::kDeny), 2);   // 5 - 3
+  EXPECT_EQ(delta.at(CounterAction::kError), 1);  // 2 - 1
+  EXPECT_EQ(delta.at(CounterAction::kAllow), 5);  // 8 new queries, 2 denied, 1 errored
+  EXPECT_TRUE(sampler.counts_deny());
+  EXPECT_TRUE(sampler.counts_error());
+  EXPECT_TRUE(sampler.counts_allow());
+}
+
 TEST(StatsSamplerTest, MalformedLinesAreSkippedWithoutAnError) {
   StatsSampler sampler;
   const std::map<CounterAction, std::int64_t> delta = sampler.absorb(
