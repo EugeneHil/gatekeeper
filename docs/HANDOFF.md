@@ -59,6 +59,24 @@ GK-4 store and lifecycle, 2026-12-12: SQLite ([ADR 0005](adr/0005-sqlite-persist
 
 GK-4 per-peer policies, 2026-12-27: the resolver is the enforcement point ([ADR 0007](adr/0007-web-panel-and-peer-policies.md), point 5). The service reads an optional `peersSourcePath` (a JSON array of `{"address", "policy"}` objects, `policy` being a policy document or `"active"` for the resolver's own policy) and activates every peer's RPZ pair through the same validated path as the resolver's own pair: render, `unbound-checkconf` under the exit-0-and-no-reports rule, rename, reload, confirm, roll back. The template needs two placeholders, `{{peer_access}}` in its server section and `{{peer_views}}` after it; the second placeholder retains its historical name and now holds server-level tagged RPZ sections. ADR 0008 assigns each enrolled address a unique tag via access-control-tag. Both zones carry that tag. The global pair stays empty during per-peer operation. Unknown addresses resolve freely. Removing a peer removes its mapping and both zones. Removing the last peer restores global policy. The loopback lab verifies distinct policies, unknown addresses and live withdrawal. The tag matrix also covers an untagged base zone. Still open for the pilot: the WireGuard side of the isolation tests (expired mappings, forged source addresses), a per-peer probe from the peer itself, and the panel's UI for the peers source.
 
+### Panel routes and contracts
+
+All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: close` on every answer, query strings and fragments refused as 400, bodies over the bound as 413. The session cookie is `gk_session` (HttpOnly, SameSite=Strict, Secure, 30 min); every state-changing POST needs the session **and** the per-session `csrf` form field.
+
+| Route | Methods | Before the session | Contract |
+| --- | --- | --- | --- |
+| `/login` | GET, POST | yes | GET: the form with a one-time pre-session token (cookie `gk_login`, echoed as `token`). POST `token`, `password`: 303 to `/status` with a fresh session, or 401 `the password or the login token is wrong`. Five failures lock the source for 15 minutes. A locked source receives 429 |
+| `/password` | GET, POST | no; POST needs CSRF | POST `current_password` and `new_password` (at least 12 characters, different from the current password). Success ends the session and redirects to `/login` |
+| `/logout` | POST | no, CSRF | 303 to `/login`, session ended |
+| `/status` | GET | no | JSON `{panel:"running", bound:"ip:port", tls:true, policy_version:number, session_open:bool}` |
+| `/policy` | GET, POST | no; POST needs CSRF | GET: the form with the policy text. POST `policy` (a policy document): through the service's validated activation path - 303 back on acceptance, 4xx when the resolver or the store refuses; `policy.rejected` lands in the audit |
+| `/counters` | GET | no | JSON array of `{day, allow, deny, error}` per policy version and day; a counter the resolver cannot report is absent, never zero-filled |
+| `/audit` | GET | no | JSON array of the audit records (named fields only; see `src/audit_log`) |
+
+Status codes outside the table: 401 `the session is missing or expired` on any non-login route without a session; 403 `the CSRF token is missing or wrong`; 404 `no such route`; 405 for PUT; 400 for another method or a malformed request.
+
+Panel verification on `develop` (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. PR #24 adds login throttling and the password change route.
+
 ## GK-5 readiness
 
 The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the deploy workflow is intentionally absent until credentials have a design.
