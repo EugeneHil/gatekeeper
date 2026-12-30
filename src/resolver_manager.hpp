@@ -34,6 +34,9 @@ class ResolverManager {
   [[nodiscard]] bool stop();
   [[nodiscard]] bool ensure_running();
   [[nodiscard]] ActivationOutcome activate(const std::shared_ptr<const Policy>& policy);
+  // The same, with the policy of every enrolled peer (see ResolverActivator).
+  [[nodiscard]] ActivationOutcome activate(const std::shared_ptr<const Policy>& policy,
+                                           const std::vector<PeerPolicy>& peers);
 
   [[nodiscard]] ResolverState state() const;
   [[nodiscard]] const std::string& last_error() const;

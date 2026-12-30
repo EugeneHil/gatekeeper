@@ -4,6 +4,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 using gatekeeper::ServiceConfig;
 
@@ -94,6 +98,37 @@ TEST(ServiceConfigTest, ANonPositivePollIntervalIsAnError) {
   std::string error;
   EXPECT_EQ(ServiceConfig::from_json(json, error), nullptr);
   EXPECT_NE(error.find("pollSeconds"), std::string::npos) << error;
+}
+
+TEST(ServiceConfigTest, ThePeersSourceIsOptional) {
+  std::string error;
+  auto config = ServiceConfig::from_json(kFull, error);
+  ASSERT_NE(config, nullptr) << error;
+  EXPECT_EQ(config->peers_source_path, "");
+
+  config = ServiceConfig::from_json(
+      std::string(kFull).insert(1, "\n  \"peersSourcePath\": \"state/peers.json\","), error);
+  ASSERT_NE(config, nullptr) << error;
+  EXPECT_EQ(config->peers_source_path, "state/peers.json");
+
+  config = ServiceConfig::from_json(std::string(kFull).insert(1, "\n  \"peersSourcePath\": \"\","),
+                                    error);
+  EXPECT_EQ(config, nullptr);
+  EXPECT_NE(error.find("peersSourcePath"), std::string::npos) << error;
+}
+
+TEST(ServiceConfigTest, TheExampleConfigParses) {
+  // The template the operator copies has to be a valid service config.
+  const std::filesystem::path example =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+      "config.example.json";
+  std::ifstream in(example, std::ios::binary);
+  ASSERT_TRUE(in) << example;
+  const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::string error;
+  auto config = ServiceConfig::from_json(json, error);
+  ASSERT_NE(config, nullptr) << error;
+  EXPECT_EQ(config->peers_source_path, "path/to/state/peers.json");
 }
 
 TEST(ServiceConfigTest, ThePanelSectionIsOptional) {
