@@ -970,7 +970,8 @@ HttpResponse PanelServer::login_submit(const HttpRequest& request, const std::st
                         login_cookie == pending_login_token_ && form_token == pending_login_token_;
   pending_login_token_.clear();
 
-  const OperatorCredential credential = database_->operator_credential(last_error_);
+  std::string credential_error;
+  const OperatorCredential credential = database_->operator_credential(credential_error);
   std::string verify_error;
   if (!token_ok || !verify_operator_password(password, credential, verify_error)) {
     login_throttle_.register_failure(source, now);
@@ -1012,7 +1013,8 @@ HttpResponse PanelServer::password_page() {
 HttpResponse PanelServer::password_submit(const HttpRequest& request) {
   const std::string current = form_field(request, "current_password");
   const std::string replacement = form_field(request, "new_password");
-  const OperatorCredential credential = database_->operator_credential(last_error_);
+  std::string credential_error;
+  const OperatorCredential credential = database_->operator_credential(credential_error);
   std::string verify_error;
   if (!verify_operator_password(current, credential, verify_error)) {
     audit("panel.password_change", {{"outcome", "refused"}});
@@ -1027,10 +1029,10 @@ HttpResponse PanelServer::password_submit(const HttpRequest& request) {
     return error_response(400, "the new password must differ from the current one");
   }
   OperatorCredential updated;
-  if (!hash_operator_password(replacement, kOperatorPbkdf2Iterations, updated, last_error_)) {
+  if (!hash_operator_password(replacement, kOperatorPbkdf2Iterations, updated, credential_error)) {
     return error_response(500, "the password could not be hashed");
   }
-  if (!database_->set_operator_credential(updated, last_error_)) {
+  if (!database_->set_operator_credential(updated, credential_error)) {
     return error_response(500, "the password could not be stored");
   }
   // The credential changed, so every session it authenticated is over: the
