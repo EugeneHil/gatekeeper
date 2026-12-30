@@ -258,6 +258,9 @@ int serve(const std::string& config_path) {
     panel_callbacks.on_policy_change = [&server](std::string& poll_error) {
       return server.poll(poll_error);
     };
+    // One poll applies the policy and the peers together, so both panel
+    // edits take the same validated activation path.
+    panel_callbacks.on_peers_change = panel_callbacks.on_policy_change;
     panel_callbacks.on_provisioned_password = [](const std::string& password) {
       std::fprintf(stderr, "panel: the initial operator password is %s\n", password.c_str());
     };
