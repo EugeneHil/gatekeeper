@@ -1,3 +1,4 @@
+// Temporary CI verification.
 #include "audit_log.hpp"
 
 #include <array>
