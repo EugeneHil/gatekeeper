@@ -75,7 +75,9 @@ All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: cl
 
 Status codes outside the table: 401 `the session is missing or expired` on any non-login route without a session; 403 `the CSRF token is missing or wrong`; 404 `no such route`; 405 for PUT; 400 for another method or a malformed request.
 
-Panel verification before #16 and #24 (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure is the `state_`/`last_error_` race between `start()` and `poll()` that `fix/panel-state-race` (#16) closes. PR #24 adds login throttling and the password change route.
+Panel verification before #16 and #24 (macOS, 2026-12-29): line coverage **82.64 %** (gate 80 %), `sanitize` 166/166, `thread-sanitize` 165/166 - the one failure was the `state_`/`last_error_` race between `start()` and `poll()` that #16 closed, merged into develop.
+
+Panel verification after #16 and #24 (macOS, 2026-12-30, develop 935f4c9): line coverage **83.64 %** (gate 80 %), `sanitize` **201/201**, `thread-sanitize` **402/402** - green on two consecutive full-suite runs; the first TSan run after the build had nine panel socket failures that never reproduced, the same shape the #13 closing numbers recorded.
 
 ## GK-5 readiness
 
