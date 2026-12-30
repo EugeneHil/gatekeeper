@@ -47,6 +47,18 @@ CREATE TABLE counters (
 );)",
       },
       {
+          // The enrolled peers (ADR 0007, point 5): the tunnel address, an
+          // optional policy version reference (0: the active policy), and
+          // the enrolment state.
+          R"(
+CREATE TABLE peers (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    address        TEXT    NOT NULL UNIQUE,
+    policy_version INTEGER NOT NULL DEFAULT 0,
+    enrolled       INTEGER NOT NULL DEFAULT 1 CHECK (enrolled IN (0, 1))
+);)",
+      },
+      {
           // The panel's operator password (ADR 0007): the PBKDF2-HMAC-SHA256
           // hash, the per-install random salt and the iteration count. One
           // row; nothing plaintext lands on disk.
@@ -205,6 +217,121 @@ bool PolicyDatabase::execute(const std::string& sql, std::string& error) {
   const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, sql, error);
   if (!statement.ready() || !statement.run(error)) {
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+bool PolicyDatabase::add_policy_version(const std::string& json, std::int64_t& version,
+                                        std::string& error) {
+  version = 0;
+  if (json.empty()) {
+    error = "cannot store an empty policy";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
+  const auto work = [this, &json, &version](std::string& work_error) {
+    Statement next(impl_->db, "SELECT COALESCE(MAX(version), 0) + 1 FROM policies", work_error);
+    Statement insert(impl_->db, "INSERT INTO policies (version, json, active) VALUES (?, ?, 0)",
+                     work_error);
+    if (!next.ready() || !insert.ready()) {
+      return false;
+    }
+    bool done = true;
+    if (!next.step(done, work_error) || done) {
+      work_error = work_error.empty() ? "cannot compute the next policy version" : work_error;
+      return false;
+    }
+    version = next.integer(0);
+    return insert.bind(1, version) && insert.bind(2, json) && insert.run(work_error);
+  };
+  if (!in_transaction(impl_->db, work, error)) {
+    error = "cannot store the policy version: " + error;
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+PolicyRow PolicyDatabase::policy_version(std::int64_t version, std::string& error) const {
+  PolicyRow row;
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db,
+                      "SELECT version, json, activated_at FROM policies WHERE version = ?", error);
+  if (!statement.ready() || !statement.bind(1, version)) {
+    error = error.empty() ? "cannot read the policy version" : error;
+    return row;
+  }
+  bool done = true;
+  if (!statement.step(done, error)) {
+    return row;
+  }
+  if (done) {
+    error.clear();
+    return row;
+  }
+  row.version = statement.integer(0);
+  row.json = statement.text(1);
+  row.activated_at = statement.text(2);
+  error.clear();
+  return row;
+}
+
+bool PolicyDatabase::set_peer(const PeerRow& peer, std::string& error) {
+  if (peer.address.empty()) {
+    error = "a peer needs a non-empty tunnel address";
+    return false;
+  }
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(
+      impl_->db,
+      "INSERT INTO peers (address, policy_version, enrolled) VALUES (?, ?, ?) "
+      "ON CONFLICT (address) DO UPDATE SET policy_version = excluded.policy_version, "
+      "enrolled = excluded.enrolled",
+      error);
+  if (!statement.ready() || !statement.bind(1, peer.address) ||
+      !statement.bind(2, peer.policy_version) || !statement.bind(3, peer.enrolled ? 1 : 0) ||
+      !statement.run(error)) {
+    error = error.empty() ? "cannot store the peer" : error;
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+std::vector<PeerRow> PolicyDatabase::peers(std::string& error) const {
+  std::vector<PeerRow> rows;
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db, "SELECT address, policy_version, enrolled FROM peers ORDER BY id",
+                      error);
+  if (!statement.ready()) {
+    error = error.empty() ? "cannot read the peers" : error;
+    return rows;
+  }
+  while (true) {
+    bool done = true;
+    if (!statement.step(done, error)) {
+      return rows;
+    }
+    if (done) {
+      break;
+    }
+    PeerRow peer;
+    peer.address = statement.text(0);
+    peer.policy_version = statement.integer(1);
+    peer.enrolled = statement.integer(2) != 0;
+    rows.push_back(std::move(peer));
+  }
+  error.clear();
+  return rows;
+}
+
+bool PolicyDatabase::remove_peer(const std::string& address, std::string& error) {
+  const std::scoped_lock guard(impl_->mutex);
+  Statement statement(impl_->db, "DELETE FROM peers WHERE address = ?", error);
+  if (!statement.ready() || !statement.bind(1, address) || !statement.run(error)) {
+    error = error.empty() ? "cannot remove the peer" : error;
     return false;
   }
   error.clear();

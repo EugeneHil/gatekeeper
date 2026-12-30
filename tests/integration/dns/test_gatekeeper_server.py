@@ -7,6 +7,7 @@ GATEKEEPER_BIN and Unbound.
 
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -37,6 +38,7 @@ FIRST_POLICY = {
         {"domain": "safe.example.test", "action": "allow"},
     ],
 }
+PEER_ADDRESSES = ("127.0.0.2", "127.0.0.3")
 WIDER_POLICY = {
     "version": 1,
     "rules": [
@@ -59,6 +61,7 @@ def service_config(lab):
         "databasePath": os.path.join(lab.workdir, "gatekeeper.sqlite"),
         "policySourcePath": os.path.join(lab.workdir, "policy.gk.json"),
         "pollSeconds": 1,
+        "peersSourcePath": os.path.join(lab.workdir, "peers.gk.json"),
         "resolver": config,
     }
 
@@ -209,3 +212,117 @@ class GatekeeperServerTests(unittest.TestCase):
             finally:
                 lab.stop_all()
                 lab.remove_workdir()
+
+    def test_each_peer_gets_its_own_policy_and_an_unknown_address_resolves_freely(self):
+        # The resolver picks the tag by the client address, so the peers need
+        # two more loopback addresses to speak from; only Linux routes all of
+        # 127.0.0.0/8.
+        missing = [address for address in PEER_ADDRESSES if not dnswire.can_bind(address)]
+        if missing:
+            self.skipTest("platform: needs the loopback aliases %s to speak as two peers; %s cannot bind them"
+                          % (" and ".join(missing), platform.platform()))
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+
+                # The operator's policy blocks example.test; each enrolled peer
+                # brings a narrower policy of its own.
+                write_json(os.path.join(lab.workdir, "policy.gk.json"), FIRST_POLICY)
+                peers = [
+                    {"address": PEER_ADDRESSES[0],
+                     "policy": {"version": 1, "rules": [{"domain": "example.test", "action": "block"}]}},
+                    {"address": PEER_ADDRESSES[1],
+                     "policy": {"version": 1, "rules": [{"domain": "later.test", "action": "block"}]}},
+                ]
+                peers_path = write_json(os.path.join(lab.workdir, "peers.gk.json"), peers)
+                config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
+                service_log = os.path.join(lab.workdir, "service.log")
+                service_out = os.path.join(lab.workdir, "service.out")
+                service = subprocess.Popen(
+                    [BIN, "serve", "--config", config],
+                    stdout=open(service_out, "w"), stderr=open(service_log, "w"),
+                )
+                try:
+                    # The lab's own zones block example.test before the service
+                    # runs, so an answer proves nothing about the tags. The
+                    # service prints this line once its first activation is done.
+                    deadline = time.monotonic() + 60
+                    while time.monotonic() < deadline:
+                        with open(service_out, encoding="utf-8", errors="replace") as source:
+                            if "service running" in source.read():
+                                break
+                        if service.poll() is not None:
+                            break
+                        time.sleep(0.2)
+                    with open(service_out, encoding="utf-8", errors="replace") as source:
+                        self.assertIn("service running", source.read(), "the service did not finish its first activation")
+                    # What the service and the resolver saw when a check fails.
+                    def diagnose():
+                        log = lab.read_log("resolver.log")
+                        stats = lab.control_command(lab.resolver_conf, "stats_noreset").stdout
+                        try:
+                            with open(service_log, encoding="utf-8", errors="replace") as source:
+                                service_output = source.read()
+                        except OSError:
+                            service_output = "not readable"
+                        return "\n--- service ---\n%s\n--- resolver log tail ---\n%s\n--- stats ---\n%s" % (
+                            service_output[-1500:],
+                            "\n".join(log.splitlines()[-40:]),
+                            "\n".join(line for line in stats.splitlines()
+                                       if "rpz" in line or "view" in line))
+
+                    def ask(source, name):
+                        # Use distinct queries to avoid a cached response;
+                        # each check starts from a name nobody cached, so a
+                        # cached answer from another peer cannot decide it.
+                        lab.control_command(lab.resolver_conf, "flush", name)
+                        try:
+                            answer = dnswire.query_from(source, lab.host, lab.port, name, timeout=2.0)
+                        except dnswire.ProbeError:
+                            return "no answer"
+                        return answer.rcode
+
+                    # The first peer's own policy: example.test blocked, later.test left alone.
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
+                    # The second peer's: later.test blocked, example.test left alone.
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
+                    # An address that belongs to no enrolled peer has no peer tag
+                    # and resolves freely, the pilot's fail-open rule.
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
+                    # Withdraw one peer while the service is running. Its zones
+                    # must disappear, including the block seen by that peer.
+                    os.replace(write_json(peers_path + ".next", peers[1:]), peers_path)
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        if ask(PEER_ADDRESSES[0], "example.test") == "NOERROR":
+                            break
+                        time.sleep(0.25)
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
+                    self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
+                finally:
+                    service.terminate()
+                    try:
+                        service.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        service.kill()
+                        service.wait(timeout=5)
+                    if os.name == "posix":
+                        lab.stop(lab.resolver_conf, lab.control_ok)
+            finally:
+                lab.stop_all()
+                lab.remove_workdir()
+
+    def ask_from(self, source, host, port, name):
+        try:
+            answer = dnswire.query_from(source, host, port, name, timeout=2.0)
+        except dnswire.ProbeError:
+            return "no answer"
+        return answer.rcode

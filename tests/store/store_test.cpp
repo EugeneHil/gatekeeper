@@ -30,10 +30,10 @@ TEST(StoreTest, OpenCreatesTheFileAndMigrateAppliesVersionOneOnce) {
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
   // A fresh file carries every migration to the current schema version.
-  EXPECT_EQ(db->schema_version(error), 2);
+  EXPECT_EQ(db->schema_version(error), 3);
   // A second migrate is a no-op.
   ASSERT_TRUE(db->migrate(error)) << error;
-  EXPECT_EQ(db->schema_version(error), 2);
+  EXPECT_EQ(db->schema_version(error), 3);
   std::error_code ec;
   fs::remove(path, ec);
 }
@@ -218,14 +218,58 @@ TEST(StoreTest, AddSampleWithoutAPolicyVersionIsRejected) {
   fs::remove(path, ec);
 }
 
-TEST(StoreTest, MigrationTwoStoresTheOperatorCredential) {
+TEST(StoreTest, MigrationTwoStoresThePeers) {
+  const std::string path = unique_db_path("peers");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  // The per-peer table (ADR 0007, point 5) arrived with schema version two;
+  // a fresh file carries every migration to the current version.
+  EXPECT_EQ(db->schema_version(error), 3);
+  EXPECT_TRUE(db->peers(error).empty()) << error;
+
+  gatekeeper::PeerRow peer;
+  peer.address = "192.168.137.2";
+  peer.policy_version = 1;
+  peer.enrolled = true;
+  ASSERT_TRUE(db->set_peer(peer, error)) << error;
+  peer.address = "192.168.137.3";
+  peer.policy_version = 0;  // no version reference: the peer runs the active policy
+  ASSERT_TRUE(db->set_peer(peer, error)) << error;
+
+  const std::vector<gatekeeper::PeerRow> rows = db->peers(error);
+  ASSERT_EQ(error, "");
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0].address, "192.168.137.2");
+  EXPECT_EQ(rows[0].policy_version, 1);
+  EXPECT_TRUE(rows[0].enrolled);
+  EXPECT_EQ(rows[1].address, "192.168.137.3");
+  EXPECT_EQ(rows[1].policy_version, 0);
+
+  // A second write replaces the row for that address.
+  peer.address = "192.168.137.2";
+  peer.enrolled = false;
+  ASSERT_TRUE(db->set_peer(peer, error)) << error;
+  ASSERT_EQ(db->peers(error).size(), 2U);
+  EXPECT_FALSE(db->peers(error)[0].enrolled);
+
+  ASSERT_TRUE(db->remove_peer("192.168.137.2", error)) << error;
+  ASSERT_EQ(db->peers(error).size(), 1U);
+  // Removing an unknown peer is a no-op that still succeeds.
+  ASSERT_TRUE(db->remove_peer("192.168.137.2", error)) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, MigrationThreeStoresTheOperatorCredential) {
   const std::string path = unique_db_path("credential");
   std::string error;
   auto db = PolicyDatabase::open(path, error);
   ASSERT_NE(db, nullptr) << error;
   ASSERT_TRUE(db->migrate(error)) << error;
-  // The panel's operator password record (ADR 0007) is schema version two.
-  EXPECT_EQ(db->schema_version(error), 2);
+  // The panel's operator password record (ADR 0007) is schema version three.
+  EXPECT_EQ(db->schema_version(error), 3);
   EXPECT_FALSE(db->has_operator_credential(error)) << error;
 
   gatekeeper::OperatorCredential credential;
@@ -252,6 +296,21 @@ TEST(StoreTest, MigrationTwoStoresTheOperatorCredential) {
   fs::remove(path, ec);
 }
 
+TEST(StoreTest, APeerWithoutAnAddressIsRejected) {
+  const std::string path = unique_db_path("peer-bad");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+
+  gatekeeper::PeerRow peer;
+  peer.address = "";
+  EXPECT_FALSE(db->set_peer(peer, error));
+  EXPECT_NE(error.find("address"), std::string::npos) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
 TEST(StoreTest, AnOperatorCredentialWithoutSaltOrHashIsRejected) {
   const std::string path = unique_db_path("credential-bad");
   std::string error;
@@ -270,6 +329,35 @@ TEST(StoreTest, AnOperatorCredentialWithoutSaltOrHashIsRejected) {
   credential.hash.clear();
   EXPECT_FALSE(db->set_operator_credential(credential, error));
   EXPECT_NE(error.find("hash"), std::string::npos) << error;
+  std::error_code ec;
+  fs::remove(path, ec);
+}
+
+TEST(StoreTest, APeerPolicyVersionIsStoredWithoutBecomingTheActivePolicy) {
+  const std::string path = unique_db_path("peer-version");
+  std::string error;
+  auto db = PolicyDatabase::open(path, error);
+  ASSERT_NE(db, nullptr) << error;
+  ASSERT_TRUE(db->migrate(error)) << error;
+  ASSERT_TRUE(db->save_policy(R"({"version":1,"rules":[]})", error)) << error;
+
+  std::int64_t version = 0;
+  ASSERT_TRUE(db->add_policy_version(
+      R"({"version":1,"rules":[{"domain":"a.test","action":"block"}]})", version, error))
+      << error;
+  EXPECT_EQ(version, 2);
+  // The active policy did not move: a peer's version is a reference, not a change.
+  EXPECT_EQ(db->latest_policy(error).version, 1);
+  const PolicyRow stored = db->policy_version(2, error);
+  ASSERT_EQ(error, "");
+  EXPECT_EQ(stored.version, 2);
+  EXPECT_NE(stored.json.find("a.test"), std::string::npos);
+  // A version that was never stored reads as no row.
+  const PolicyRow missing = db->policy_version(99, error);
+  EXPECT_EQ(missing.version, 0);
+  EXPECT_TRUE(missing.json.empty());
+
+  EXPECT_FALSE(db->add_policy_version("", version, error));
   std::error_code ec;
   fs::remove(path, ec);
 }
