@@ -58,6 +58,9 @@ bool parse_panel(const nlohmann::json& document, ServiceConfig& config, std::str
   config.panel.state_dir = state->get<std::string>();
   config.panel.database_path = config.database_path;
   config.panel.policy_source_path = config.policy_source_path;
+  // The panel edits the peers source the operator configured; without one
+  // the panel carries no peers routes at all.
+  config.panel.peers_source_path = config.peers_source_path;
   config.panel.audit_path = config.audit_path;
   return true;
 }
