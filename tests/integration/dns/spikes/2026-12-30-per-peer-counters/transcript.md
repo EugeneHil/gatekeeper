@@ -29,22 +29,28 @@ now per source address. The CI runs repeat the matrix on 1.24.2 and
 
 ## Question 2: does the resolver expose a per-peer counter feed?
 
-The batch after a `stats_noreset` baseline: three blocked, three allowed
-per peer, from both addresses. What moved on macOS / 1.22.0:
+The batch after a `stats_noreset` baseline (three iterations of one
+untagged-zone block, two tagged-zone blocks and two allowed queries, from
+both peers). One method note the first CI round taught: without
+`extended-statistics: yes` the resolver reports only the basic aggregates
+and no RPZ keys at all, which reads exactly like "the version hides the
+counters". The service's resolver template already carries
+`extended-statistics: yes` (ADR 0006); the stand turns it on explicitly.
+
+With it, the batch moved on macOS / 1.22.0:
 
 ```
-thread0.num.queries: 17   total.num.queries: 17
-thread0.num.cachehits: 14 total.num.cachehits: 14
+thread0.num.queries: 20   total.num.queries: 20
+thread0.num.cachehits: 17 total.num.cachehits: 17
+num.answer.rcode.NOERROR: 9   num.answer.rcode.NXDOMAIN: 11
+num.rpz.action.rpz-nxdomain: 11
 ```
 
-No key names a peer address, a tag or a view, and no RPZ action counter
-appears at all (1.22.0 reports none - recorded in ADR 0006). The
-assertions in the stand pin this on every version CI covers: whatever
-moves is aggregate-only, so the panel cannot derive per-peer counters
-from `stats_noreset` on the resolver versions the pilot runs. The CI
-appendix records which aggregate keys the batch moves on 1.24.2 and
-1.26.3, in particular whether the RPZ action counters count tagged-zone
-actions.
+No key names a peer address, a tag or a view - but the RPZ action counter
+moves with the batch's blocks, tagged zones included. The same numbers
+appear on 1.24.2 and 1.26.3 (see the CI appendix). So under the ADR 0008
+tags layout the aggregate deny feed keeps counting peer blocks; what no
+version offers is a per-peer breakdown of them.
 
 ## What a per-peer counter would cost
 
@@ -63,12 +69,44 @@ actions.
 
 Per-peer policies are enforceable (tags), probeable (this stand), but not
 measurable per peer on a single resolver instance of any version CI runs.
-The follow-up record (draft ADR 0009 in this branch) proposes keeping
-counters aggregate for the pilot and naming the per-peer gap in the
-panel, rather than adopting any of the rejected sources.
+The aggregate deny/allow feed keeps counting peer blocks (the RPZ action
+counter moves for tagged zones on every version, with the extended
+statistics the service template already enables), so the panel's counters
+stay correct under per-peer policies; only the per-peer split does not
+exist. The follow-up record (draft ADR 0009 in this branch) proposes
+keeping counters aggregate for the pilot and naming the per-peer gap in
+the panel, rather than adopting any of the rejected sources.
 
-## CI appendix
+## CI appendix (Ubuntu 1.24.2, Windows 1.26.3 - run 52812750909)
 
-To fill from the CI run of this branch (Ubuntu 1.24.2, Windows 1.26.3):
-the identity scheme used, the isolation matrix outcome, and the moved
-counter keys per version.
+Both runners identified the peers as **127.0.0.2 and 127.0.0.3** - the
+pilot's shape, two peers of one IPv4 subnet, `/32` access-control-tag
+lines. The isolation matrix (own block, the other peer's names resolve,
+the untagged base zone for both) passed on both, and the macOS fallback
+scheme is recorded above.
+
+The batch after a `stats_noreset` baseline moved (Ubuntu 1.24.2;
+Windows 1.26.3 printed the same keys and values):
+
+```
+thread0.num.queries: 20   total.num.queries: 20
+thread0.num.cachehits: 17 total.num.cachehits: 17
+num.query.type.A: 20      num.query.class.IN: 20
+num.query.opcode.QUERY: 20    num.query.flags.RD: 20
+num.answer.rcode.NOERROR: 9   num.answer.rcode.NXDOMAIN: 11
+num.rpz.action.rpz-nxdomain: 11
+```
+
+The rpz key set after the batch was `{'num.rpz.action.rpz-nxdomain': 11}`
+on both - the action counter counted the tagged peer-zone blocks as well
+as the untagged base-zone block. No key on either version carries a peer
+address, a tag or a view.
+
+The first Windows round of this branch failed before its first query for
+the record's sake: the installer's `unbound-control-setup.cmd` wrapper
+runs each step as `(command || echo) && exit 1`, so its success exits 1;
+the stand now builds the key pair with openssl the way the lab does.
+The job red on the last round was the transcript step's upstream-outage
+check missing its window on a loaded runner (the handoff's lab-timing
+note); the stand itself was green with the printouts above, and the
+failed job was rerun.
