@@ -46,13 +46,11 @@ REASON_UNBOUND = "platform: needs Unbound with unbound-control and unbound-check
 # reports every counter (total.num.queries, num.answer.rcode.SERVFAIL,
 # num.rpz.action.rpz-nxdomain) to a direct stats_noreset while the service
 # runs, and the same binary writes nothing into the counters table on that
-# platform - the Ubuntu 1.24.2 run of this very test is green. The cause is
-# in the service's Windows sampling path, not in the stand; recorded in the
-# PR and left as a named skip until it is found.
-REASON_WINDOWS_COUNTERS = (
-    "platform: on Windows/Unbound 1.26.3 the service stores no counters although "
-    "the resolver reports them (open defect, see test_counters_e2e.py)"
-)
+# platform - the Ubuntu 1.24.2 run of this very test is green. The exact-batch
+# test below runs unskipped while the cause is being diagnosed: its failure
+# message carries the raw stats bytes the service itself reads, so the run
+# that shows the empty store also shows what the sampler has to parse.
+
 
 POLICY = {
     "version": 1,
@@ -98,15 +96,23 @@ class CountersEndToEnd(unittest.TestCase):
         self.fail(description)
 
     def read_stats(self):
-        """One raw stats_noreset read, as the service itself issues it."""
+        """One raw stats_noreset read, as the service itself issues it.
+
+        The bytes stay raw: on Windows the line endings of this report are
+        the first suspect of the counters defect - the service's sampler
+        parses the capture without any newline translation, while this
+        helper's old universal-newline read hid them."""
         try:
             done = subprocess.run(
                 [self.lab.control, "-c", self.lab.resolver_conf, "stats_noreset"],
-                capture_output=True, universal_newlines=True, timeout=20,
+                capture_output=True, timeout=20,
             )
-            lines = [line for line in done.stdout.splitlines()
+            text = done.stdout.decode("utf-8", "replace")
+            lines = [line for line in text.splitlines()
                      if any(key in line for key in ("rpz", "num.queries=", "SERVFAIL"))]
-            return "rc=%d %s %s" % (done.returncode, " | ".join(lines[:6]), done.stderr.strip()[:200])
+            return "rc=%d %s %s\nraw bytes: %r" % (
+                done.returncode, " | ".join(lines[:6]),
+                done.stderr.decode("utf-8", "replace").strip()[:200], done.stdout[:160])
         except (OSError, subprocess.SubprocessError) as error:
             return "stats read failed: %s" % error
 
@@ -203,7 +209,6 @@ class CountersEndToEnd(unittest.TestCase):
                 servfails += 1
         return servfails
 
-    @unittest.skipIf(os.name == "nt", REASON_WINDOWS_COUNTERS)
     def test_the_batch_that_one_tick_absorbs_lands_in_the_store_exactly(self):
         write_json(os.path.join(self.lab.workdir, "policy.gk.json"), POLICY)
         config = write_json(
