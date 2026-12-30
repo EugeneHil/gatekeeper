@@ -396,6 +396,10 @@ class Lab(Target):
             "control_port": control_port or self.o.control_port,
             "logfile": self.path("resolver%s.log" % tag),
             "pidfile": self.path("resolver%s.pid" % tag),
+            # Empty until Gatekeeper enrolls peers; it fills them when it
+            # renders the views (ADR 0007, point 5).
+            "peer_access": "",
+            "peer_views": "",
         }
 
     def write_files(self):

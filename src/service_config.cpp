@@ -91,6 +91,14 @@ std::shared_ptr<ServiceConfig> ServiceConfig::from_json(const std::string& json,
     return nullptr;
   }
   config->policy_source_path = source->get<std::string>();
+  const auto peers = document.find("peersSourcePath");
+  if (peers != document.end() && !peers->is_null()) {
+    if (!peers->is_string() || peers->get<std::string>().empty()) {
+      error = R"("peersSourcePath" must be a non-empty string when present)";
+      return nullptr;
+    }
+    config->peers_source_path = peers->get<std::string>();
+  }
   const auto audit = document.find("auditPath");
   if (audit != document.end() && !audit->is_null()) {
     if (!audit->is_string() || audit->get<std::string>().empty()) {
