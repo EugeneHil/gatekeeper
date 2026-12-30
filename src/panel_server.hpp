@@ -26,6 +26,7 @@ struct PanelOptions {
   std::string state_dir;  // panel.crt and panel.key live here
   std::string database_path;
   std::string policy_source_path;  // operator edits are written here
+  std::string peers_source_path;   // operator peer changes are written here; empty: no peers routes
   std::string audit_path;          // the audit trail of the service
 };
 
@@ -35,6 +36,9 @@ struct PanelOptions {
 struct PanelCallbacks {
   // Applies an operator policy edit; false with |error| when refused.
   std::function<bool(std::string&)> on_policy_change;
+  // Applies an operator peers change the same way; false with |error| when
+  // refused. The service's poll covers the policy and the peers in one tick.
+  std::function<bool(std::string&)> on_peers_change;
   // Receives the generated password once, at first run. Empty: the password
   // goes to stderr.
   std::function<void(const std::string&)> on_provisioned_password;
@@ -143,8 +147,20 @@ class PanelServer {
   HttpResponse status_json();
   HttpResponse policy_page();
   HttpResponse policy_submit(const HttpRequest& request);
+  HttpResponse peers_page();
+  HttpResponse peers_enroll(const HttpRequest& request);
+  HttpResponse peers_withdraw(const HttpRequest& request);
   [[nodiscard]] HttpResponse counters_json() const;
   [[nodiscard]] HttpResponse audit_json() const;
+  // Helpers shared by the handlers.
+  // The peers source text for |entries|: an address and its policy document,
+  // empty for "the active policy". Sorted by address.
+  [[nodiscard]] static std::string peers_source_json(
+      const std::vector<std::pair<std::string, std::string>>& entries);
+  // Writes the peers source and applies it through the validated path; the
+  // answer is the confirmation page on acceptance, 409 with the detail when
+  // the service refuses. Audits panel.peers_update with |action|.
+  HttpResponse apply_peers_change(const std::string& source, const char* action);
   // Helpers shared by the handlers.
   [[nodiscard]] static std::string session_cookie(const HttpRequest& request);
   [[nodiscard]] static std::string form_field(const HttpRequest& request, const char* name);
