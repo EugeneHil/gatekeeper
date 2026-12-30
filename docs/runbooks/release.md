@@ -46,9 +46,13 @@ for [the pilot runbook](pilot.md).
 2. Keep the previous artifact and the previous database backup; the rollback
    is: stop the service, restore the previous artifact and database files,
    start, run the [pilot verification](pilot.md#3-verification-per-client).
-3. `.github/workflows/deploy.yml` is a draft (`chore/deploy-workflow-draft`):
+3. `.github/workflows/deploy.yml` is a draft.
    on a manual `workflow_dispatch` for a tag on `main` it builds the Windows
-   artifact, tests it, hashes it and publishes it as a run artifact - nothing
+   artifact, tests it, hashes it and publishes it as a run artifact. Extract
+   the Actions download and compare the SHA-256 of the inner versioned ZIP
+   with its entry in `SHA256SUMS` before extracting the package. The ZIP
+   includes the executable, sample configuration and both runbooks.
+   The workflow does nothing
    more. It holds no credentials, it does not deploy, and it must not run on
    push or pull requests. The host-side steps stay manual until the ADR 0001
    host rows are verified and the owner decides how credentials reach the
