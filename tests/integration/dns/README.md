@@ -26,7 +26,7 @@ Needs Python 3 and Unbound with `unbound-control` and `unbound-checkconf`, plus 
 
 The programs are looked up on `PATH`, then in four Unix directories and in `%ProgramFiles%\Unbound`, where `unbound.exe` is accepted. Pass `--sbindir` for anything else.
 
-Nothing is installed and host DNS settings are untouched. The resolver binds one address, and a wildcard address is refused. The default run binds loopback only, on ports 5301 to 5303 and 8953 to 8955, inside one temporary directory that is removed when the run passes.
+Nothing is installed and host DNS settings are untouched. The resolver binds one address, and a wildcard address is refused. Each default local run selects a separate loopback port block and removes its temporary directory on success. Supplying any port option uses fixed ports, with defaults of 5302 for DNS, 5301 for the upstream and 8953 for control. The serve command also uses these defaults. The outage check allows up to 30 seconds for an actual SERVFAIL response.
 
 ```sh
 python3 tests/integration/dns/run.py local --transcript tests/integration/dns/transcripts/<date>-<host>-unbound-<version>.md

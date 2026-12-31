@@ -60,6 +60,8 @@ The counter lab waits for the service startup message before sending its measure
 
 Panel tests use an OS-assigned loopback port to avoid collisions with a running service.
 
+Concurrent local DNS labs use separate loopback port blocks. Explicit port settings and serve retain the fixed defaults.
+
 The service lab now checks global policy restoration after the last peer leaves and re-enrolment of the same address with a different policy.
 
 ## GK-5 · Release safely
