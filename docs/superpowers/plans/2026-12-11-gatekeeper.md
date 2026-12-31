@@ -79,5 +79,5 @@ The service lab now checks global policy restoration after the last peer leaves 
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.
-  The manual workflow now hashes the complete Windows ZIP. The v0.1.0 to 0.2.0 loopback migration and rollback passed. Host staging and rollback remain open.
+  The manual workflow verifies the complete Windows ZIP against the build and version metadata. The Windows DNS lab checks resolver status, migration and rollback from v0.1.0. Host staging and rollback remain open.
 - [ ] Use a develop to main release PR and a vX.Y.Z tag. Limit deployment credentials to the release environment. Verify the target host key and keep prior artifacts and policy versions for recovery.

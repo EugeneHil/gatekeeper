@@ -108,7 +108,9 @@ WireGuard source validation and client transitions remain pilot checks.
 
 The Windows loopback upgrade from v0.1.0 and rollback are recorded in the release runbook. Recovery now preserves the active version when the policy source is unchanged.
 
-The manual release workflow publishes the versioned Windows ZIP and its
-SHA-256 manifest together. Verify the inner ZIP before unpacking it.
+The manual release workflow checks an annotated tag on a mainline merge,
+verifies the Windows ZIP against the build and publishes it with SHA256SUMS.
+Use `scripts/verify_windows_package.py` before unpacking. The loopback
+rehearsal checks CLI resolver status, DNS, policy and counter recovery.
 
 The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the manual artifact workflow (#21) builds and hashes the Windows package. Host deployment awaits a credential design.

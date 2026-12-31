@@ -20,4 +20,6 @@ Compress-Archive -Path "$staging/*" -DestinationPath $archive
 $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
 "$hash  $name.zip" | Out-File "$Destination/SHA256SUMS" -Encoding ascii
 Write-Host "$hash  $name.zip"
+python "$PSScriptRoot/verify_windows_package.py" $archive --source $Source | Write-Host
+if ($LASTEXITCODE -ne 0) { throw "Package verification failed: $archive" }
 return $archive

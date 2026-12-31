@@ -28,9 +28,7 @@ for [the pilot runbook](pilot.md).
 
 ## The release PR
 
-1. Branch `release/vX.Y.Z` from `develop`, open a PR into `main`; GitHub
-   allows only `develop` as the source (the ruleset templates in
-   `tooling/github/`).
+1. Open a PR from `develop` into `main`. CI checks the source branch.
 2. Squash-merge is not used for releases: the PR merges with a merge commit so
    `main` keeps the release boundary.
 3. Tag `vX.Y.Z` on the merge commit in `main`, annotated, message
@@ -45,13 +43,25 @@ for [the pilot runbook](pilot.md).
    hash.
 2. Keep the previous artifact and the previous database backup; the rollback
    is: stop the service, restore the previous artifact and database files,
-   start, run the [pilot verification](pilot.md#3-verification-per-client).
+   restore the matching policy and peer sources, start, run the
+   [pilot verification](pilot.md#3-verification-per-client). Keep the
+   backup and prior package outside the 30-day Actions retention window.
 3. `.github/workflows/deploy.yml` is a draft.
    on a manual `workflow_dispatch` for a tag on `main` it builds the Windows
    artifact, tests it, hashes it and publishes it as a run artifact. Extract
    the Actions download and compare the SHA-256 of the inner versioned ZIP
    with its entry in `SHA256SUMS` before extracting the package. The ZIP
    includes the executable, sample configuration and both runbooks.
+   Before upload the packager checks the ZIP against the Release build,
+   CMake version and vcpkg manifest. On a trusted checkout, verify the
+   downloaded inner ZIP and its neighboring manifest before extraction:
+
+   ```powershell
+   python scripts/verify_windows_package.py path/to/gatekeeper-v0.2.0-windows-amd64.zip
+   ```
+
+   Require exit 0. Match the hash to the trusted release run. The ZIP and
+   manifest alone establish integrity only relative to each other.
    The workflow does nothing
    more. It holds no credentials, it does not deploy, and it must not run on
    push or pull requests. The host-side steps stay manual until the ADR 0001
@@ -72,7 +82,9 @@ The check verifies both hashes, starts each executable in foreground mode
 on loopback and checks the schema 1 to 3 migration, active policy version,
 SQLite integrity and DNS answers. It changes the policy, restores the
 stopped executable, database and policy byte for byte, then restarts the
-old version against a fresh resolver configuration. The temporary lab is
+old version against a fresh resolver configuration. The CLI status check
+must report the resolver running before and after the upgrade, stopped
+before restoration and running again after rollback. The temporary lab is
 removed on exit. The check snapshots counters by policy and UTC day before
 the upgrade. If the previous sampler recorded no rows, it reports that and
 seeds the row described below. It checks exact preservation at migration,

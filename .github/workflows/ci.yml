@@ -45,6 +45,8 @@ jobs:
           done
           PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature/GK-2-test python tooling/github/check_push.py
           if [[ "$GITHUB_BASE_REF" == main ]]; then test "$GITHUB_HEAD_REF" = develop; fi
+      - name: Test release package verification
+        run: python -W error -m unittest discover -s scripts -p test_verify_windows_package.py
   build-windows:
     needs: repository
     if: github.event_name != 'pull_request' || needs.repository.outputs.docs_only != 'true'

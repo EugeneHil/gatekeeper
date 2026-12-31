@@ -1,10 +1,10 @@
 name: DNS lab
 on:
   pull_request:
-    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "scripts/verify_windows_package.py", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
   push:
     branches: [develop]
-    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "scripts/verify_windows_package.py", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
 permissions:
   contents: read
 jobs:
