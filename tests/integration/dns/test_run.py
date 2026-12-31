@@ -553,7 +553,9 @@ class LocalRunTests(unittest.TestCase):
 class ProbeModeTests(unittest.TestCase):
     def test_probe_passes_against_a_served_lab_and_silence_mode_does_not(self):
         with tempfile.TemporaryDirectory() as tmp:
-            lab = run.Lab(run.parse_args(["serve", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            # The probe only needs a running resolver. Use the local lab's
+            # isolated ports so simultaneous suites can probe independently.
+            lab = run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
             try:
                 lab.write_files()
                 lab.start_upstream()
