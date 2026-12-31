@@ -57,6 +57,8 @@ Progress 2026-12-12, continued: the audit trail exists ([`src/audit_log`](../../
 - [ ] Verify WireGuard source binding, expired mappings and forged source addresses on the pilot host. Use unique tunnel addresses bound to WireGuard peers. Start with one opt-in profile.
 - [x] Verify per-peer RPZ tags (ADR 0008) with two source addresses, unknown peers and withdrawal in the DNS lab. Confirm the validated activation path and rollback in the resolver tests (PRs #13, #15 and #18).
 - [x] Add aggregate allow, deny and error counters. Test that raw queries, credentials and client addresses stay out of default logs. Keep administration on the management VPN with authenticated TLS.
+- [x] Check the Windows host baseline, exclusive bindings, Guardian health and Unbound installer hash. See the [pilot handoff](../../HANDOFF.md#pilot-and-recovery).
+- [ ] Confirm peer identity, DNS paths and routes on the Mac and iPhone before installation.
 - [ ] Record reconnect, sleep, Wi-Fi to cellular, resolver outage, encrypted DNS bypass and rollback results in docs/runbooks/pilot.md. Restore the original profile and confirm connectivity. Document observed limits before expanding enrollment.
 
 Runbooks 2026-12-12: [docs/runbooks/pilot.md](../../runbooks/pilot.md) holds the rehearsal (preconditions, install, first run, per-client verification, rollback, uninstall) with the host steps marked for the owner, and [docs/runbooks/release.md](../../runbooks/release.md) holds the versioning scheme and the release checklist for the develop-to-main PR. The results sections fill in during the rehearsal; the deploy workflow stays unwritten until the ADR 0001 host rows are verified.
