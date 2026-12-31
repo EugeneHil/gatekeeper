@@ -56,6 +56,8 @@ Progress 2026-12-12, continued: the audit trail exists ([`src/audit_log`](../../
 Runbooks 2026-12-12: [docs/runbooks/pilot.md](../../runbooks/pilot.md) holds the rehearsal (preconditions, install, first run, per-client verification, rollback, uninstall) with the host steps marked for the owner, and [docs/runbooks/release.md](../../runbooks/release.md) holds the versioning scheme and the release checklist for the develop-to-main PR. The results sections fill in during the rehearsal; the deploy workflow stays unwritten until the ADR 0001 host rows are verified.
 - [ ] Review the pilot. Decide whether category lists, a management panel or an explicit web proxy is justified by observed needs.
 
+The counter lab waits for the service startup message before sending its measured batch.
+
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.

@@ -71,7 +71,7 @@ def read_text(path):
         with open(path, "r", encoding="utf-8", errors="replace") as source:
             return source.read()
     except OSError:
-        return "(no stderr file)"
+        return "(no output file)"
 
 
 def write_json(path, document):
@@ -125,16 +125,13 @@ class CountersEndToEnd(unittest.TestCase):
         finally:
             store.close()
 
-    def wait_for_counters(self, database_path, want_error, deadline_seconds=60):
-        """The rows, once a row carries an error (the batch ends with the
-        outage, so the error column is the last to arrive) - or, with
-        want_error false, once any row has a deny or an error. The service
-        samples on its poll ticks, and the outage alone can take ~18 s."""
+    def wait_for_counters(self, database_path, deadline_seconds=60):
+        """The outage can span several ticks. Wait for both errors before
+        checking the exact totals, including any unexpected extra samples."""
         deadline = time.monotonic() + deadline_seconds
         while time.monotonic() < deadline:
             rows = self.read_counters(database_path)
-            arrived = any(error for _, _, error in rows) if want_error else any(deny or error for _, deny, error in rows)
-            if arrived:
+            if sum(error for _, _, error in rows) >= ERROR_QUERIES:
                 return rows
             time.sleep(1)
         return self.read_counters(database_path)
@@ -159,12 +156,20 @@ class CountersEndToEnd(unittest.TestCase):
 
     def run_service(self, config):
         stderr_path = os.path.join(self.lab.workdir, "service.stderr")
-        with open(stderr_path, "w", encoding="utf-8") as errors:
+        stdout_path = os.path.join(self.lab.workdir, "service.stdout")
+        with open(stderr_path, "w", encoding="utf-8") as errors, open(stdout_path, "w", encoding="utf-8") as output:
             service = subprocess.Popen(
                 [BIN, "serve", "--config", config],
-                stdout=subprocess.DEVNULL, stderr=errors,
+                stdout=output, stderr=errors,
             )
-            return service, errors
+        return service
+
+    def wait_for_baseline(self):
+        # DNS can answer before the first stats sample. The CLI flushes this
+        # message only after server.start() has taken the baseline.
+        path = os.path.join(self.lab.workdir, "service.stdout")
+        self.wait_until(lambda: "service running" in read_text(path),
+                        "the service did not finish its first sample", deadline_seconds=60)
 
     def stop_service(self, service):
         service.terminate()
@@ -221,16 +226,11 @@ class CountersEndToEnd(unittest.TestCase):
                 "resolver": lab_resolver_config(self.lab),
             },
         )
-        service, _ = self.run_service(config)
+        service = self.run_service(config)
         try:
             self.wait_until(lambda: self.ask("example.test") == "NXDOMAIN",
                             "the policy never reached the resolver")
-            # The service's first poll is its baseline; the batch has to
-            # land after it, inside one poll interval, so the tick that
-            # samples it sees exactly this batch and nothing else. The RPZ
-            # probe above reset the resolver's counters, so the baseline
-            # itself adds nothing.
-            time.sleep(POLL_SECONDS + 1)
+            self.wait_for_baseline()
             for _ in range(BLOCKED_QUERIES):
                 self.assertEqual(self.ask("example.test"), "NXDOMAIN")
             for _ in range(ALLOWED_QUERIES):
@@ -243,7 +243,7 @@ class CountersEndToEnd(unittest.TestCase):
             # Let the tick that absorbs the batch run while the service is
             # still alive to sample it.
             self.stats_snapshot = self.read_stats()
-            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
+            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"))
             self.stop_service(service)
             # With the service gone and the resolver still serving, one stats
             # read tells which counters this resolver version reports.
@@ -284,17 +284,16 @@ class CountersEndToEnd(unittest.TestCase):
                 "resolver": lab_resolver_config(self.lab),
             },
         )
-        service, _ = self.run_service(config)
+        service = self.run_service(config)
         try:
             self.wait_until(lambda: self.ask("fresh.test") == "NOERROR",
                             "the resolver never came up")
-            # Let the service take its baseline before the batch.
-            time.sleep(POLL_SECONDS + 1)
+            self.wait_for_baseline()
             self.lab.stop(self.lab.upstream_conf, self.lab.upstream_ok)
             servfails = self.count_servfails()
             self.lab.start_upstream()
             self.assertEqual(servfails, ERROR_QUERIES)
-            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"), want_error=True)
+            rows = self.wait_for_counters(os.path.join(self.lab.workdir, "gatekeeper.sqlite"))
         finally:
             self.stop_service(service)
         # Forward-only runs have no policy version to key a row by, so the
