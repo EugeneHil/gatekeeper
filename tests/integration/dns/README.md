@@ -53,10 +53,17 @@ For a lab with a second host, not yet exercised on the pilot host:
 # on the resolver host: bind the tunnel address, allow the VPN range only
 python3 run.py serve --listen 192.168.137.1 --port 53 --allow 192.168.137.0/24
 # from an enrolled peer: five checks against the baseline policy
-python3 run.py probe --target 192.168.137.1:53
+python3 run.py probe --target 192.168.137.1:53 --source 192.168.137.2
 # from outside the VPN: passes only when nothing answers
 python3 run.py probe --target 192.168.137.1:53 --expect-silence
 ```
+
+Use the peer's actual tunnel address for `--source`. A bind failure, an
+unreachable network, a malformed reply, a mismatched reply or DNS REFUSED
+fails the outside check. Confirm the peer succeeds immediately before and
+after the outside check and verify the outside route and firewall drops.
+The Linux loopback ACL test verifies that a second source receives REFUSED
+on both transports. It exercises resolver ACLs without testing the firewall.
 
 ## Host baseline
 
@@ -65,6 +72,11 @@ python tests/integration/dns/host_baseline.py > baseline.md
 ```
 
 Before the lab session, this records what ADR 0001 marks unverified about the Windows host: the operating system, the WireGuard service and processes, the tunnel adapter and its addresses, forwarding, NAT, who listens on TCP 53, 8443, 9443 and 9444 and on UDP 53, and the host's own resolvers. Each query is one PowerShell pipeline of `Get-*` cmdlets. It reads no command line, no WireGuard profile and no key, and it binds no port: the exclusive bind is repeated before installation. The exit code is 1 when a query did not run. The report holds internal addresses, so it stays outside Git.
+
+On Windows, the optional `--check-bind` flag requires a successful baseline
+and the approved address on wg-server. It briefly binds each pilot socket
+exclusively and releases it without listening. Use it before installation
+and after uninstall, with the pilot listeners stopped.
 
 ## What the lab shows
 

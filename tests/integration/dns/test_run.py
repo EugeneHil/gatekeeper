@@ -43,6 +43,33 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(run.describe("no answer: Connection refused"), "no answer: Connection refused")
 
 
+class OutsideProbeTests(unittest.TestCase):
+    def test_partial_tcp_reply_is_not_silence(self):
+        sock = mock.MagicMock()
+        sock.__enter__.return_value = sock
+        sock.recv.side_effect = [b"\x00\x10", b"\x01", TimeoutError("timed out")]
+        with mock.patch("dnswire._socket", return_value=sock), \
+                mock.patch("dnswire._exchange_udp", side_effect=TimeoutError("timed out")):
+            self.assertFalse(run.perform_probe("127.0.0.1", 53, silence=True).passed)
+
+    def test_unusable_replies_are_not_silence(self):
+        for reply in (b"short", header(0x8180) + QUESTION):
+            with self.subTest(reply=reply), mock.patch("dnswire._exchange_udp", return_value=reply), \
+                    mock.patch("dnswire._exchange_tcp", side_effect=TimeoutError("timed out")):
+                report = run.perform_probe("127.0.0.1", 53, silence=True)
+                self.assertFalse(report.passed)
+
+    def test_a_route_failure_is_not_silence(self):
+        with mock.patch("dnswire._exchange_udp", side_effect=OSError("network unreachable")), \
+                mock.patch("dnswire._exchange_tcp", side_effect=TimeoutError("timed out")):
+            self.assertFalse(run.perform_probe("127.0.0.1", 53, silence=True).passed)
+
+    def test_timeouts_on_both_transports_are_silence(self):
+        with mock.patch("dnswire._exchange_udp", side_effect=TimeoutError("timed out")), \
+                mock.patch("dnswire._exchange_tcp", side_effect=TimeoutError("timed out")):
+            self.assertTrue(run.perform_probe("127.0.0.1", 53, silence=True).passed)
+
+
 class OutageTests(unittest.TestCase):
     def test_slow_upstream_failure_must_still_return_servfail(self):
         lab = mock.Mock()
@@ -253,7 +280,7 @@ class WindowsSocketsTests(unittest.TestCase):
 
 class FailClosedVerdictTests(unittest.TestCase):
     EXITED = "absent.conf exited with code 1: error: can't bind socket: %s"
-    SILENT = ["no answer: Connection refused"] * 4
+    SILENT = [dnswire.NoReply("no answer: Connection refused")] * 4
 
     def test_an_exit_over_another_address_does_not_count_as_failing_closed(self):
         other = self.EXITED % "Address already in use for 127.0.0.1 port 8955"
@@ -570,6 +597,29 @@ class LocalRunTests(unittest.TestCase):
 
 @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
 class ProbeModeTests(unittest.TestCase):
+    @unittest.skipUnless(dnswire.can_bind("127.0.0.2"), "platform: needs a second loopback source address")
+    def test_explicit_peer_acl_distinguishes_sources_on_both_transports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab"),
+                                      "--allow", "127.0.0.1/32"])
+            lab = run.Lab(options)
+            try:
+                lab.write_files()
+                # Override Unbound's implicit loopback allowance for the second source only.
+                config = run.read(lab.resolver_conf).replace(
+                    "access-control: 0.0.0.0/0 refuse", "access-control: 127.0.0.2/32 refuse"
+                )
+                run.write(lab.resolver_conf, config)
+                lab.start_upstream()
+                lab.start_resolver()
+                self.assertTrue(run.perform_probe(lab.host, lab.port, source="127.0.0.1").passed)
+                for tcp in (False, True):
+                    reply = dnswire.query_from("127.0.0.2", lab.host, lab.port, "otherexample.test", tcp=tcp)
+                    self.assertEqual(reply.rcode, "REFUSED")
+                self.assertFalse(run.perform_probe(lab.host, lab.port, silence=True, source="127.0.0.2").passed)
+            finally:
+                lab.stop_all()
+
     def test_probe_passes_against_a_served_lab_and_silence_mode_does_not(self):
         with tempfile.TemporaryDirectory() as tmp:
             # The probe only needs a running resolver. Use the local lab's
@@ -579,7 +629,7 @@ class ProbeModeTests(unittest.TestCase):
                 lab.write_files()
                 lab.start_upstream()
                 lab.start_resolver()
-                self.assertTrue(run.perform_probe("127.0.0.1", lab.port).passed)
+                self.assertTrue(run.perform_probe("127.0.0.1", lab.port, source="127.0.0.1").passed)
                 self.assertFalse(run.perform_probe("127.0.0.1", lab.port, silence=True).passed)
             finally:
                 lab.stop_all()

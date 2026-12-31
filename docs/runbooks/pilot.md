@@ -14,7 +14,7 @@ values (addresses, ports, keys) stay outside Git, and the Guardian service on
 
 1. Read the baseline: `python tests/integration/dns/host_baseline.py > baseline.md`
    (output stays outside Git). Confirm every row ADR 0001 marks unverified.
-2. Exclusive binds still free: TCP 53, UDP 53 and TCP 9444 on 192.168.137.1.
+2. With the pilot listeners stopped, run `python tests/integration/dns/host_baseline.py --check-bind > bindings.md` outside Git. Require exit 0 and three successful exclusive binds on wg-server (UDP 53, TCP 53 and TCP 9444). Each socket is released immediately.
 3. Verify the Unbound installer before installing it:
    `Get-AuthenticodeSignature unbound_setup_1.26.3.exe` reports `NotSigned`;
    compare the SHA-256 against the file NLnetLabs publishes beside it, or
@@ -40,12 +40,26 @@ values (addresses, ports, keys) stay outside Git, and the Guardian service on
    line; expect `policy.activated` once the policy source holds a policy.
 2. Confirm the resolver listens on 192.168.137.1 only (no wildcard, nothing on
    the other addresses) and the panel port answers only on 192.168.137.1.
-3. From the enrolled peer: `python tests/integration/dns/run.py probe --target 192.168.137.1:53`.
-4. From outside the VPN: `run.py probe --target 192.168.137.1:53 --expect-silence`.
+3. Use the isolated lab and controlled upstream for the synthetic names. From the enrolled peer run `python tests/integration/dns/run.py probe --target 192.168.137.1:53 --source 192.168.137.2` with its actual tunnel address.
+4. From a routed test host outside the VPN run `python tests/integration/dns/run.py probe --target 192.168.137.1:53 --expect-silence`. Confirm the route and firewall drops for both transports. Repeat the peer probe immediately afterwards. An unrouted private address cannot establish isolation.
 5. Check `unbound-control stats_noreset` reports the RPZ keys (ADR 0006); the
    panel shows deny as available only then.
 
 ## 3. Verification per client
+
+Keep a separate record outside Git for each Mac and iPhone. Use the same
+network for the before and after comparisons. Record the date, device,
+Bridger build, and the outcome of each check without copying the profile,
+keys, endpoint name or DNS query log.
+
+| Phase | Evidence required |
+| --- | --- |
+| Before connection | Resolve the VPN endpoint with the existing system resolver. Record the selected DNS servers and route to the resolver address. |
+| Connected | Confirm the imported DNS server and route to 192.168.137.1 use the tunnel. Verify the peer address and the selected interface for IPv4 and IPv6 DNS. Check both DNS transports against the controlled upstream. |
+| Disconnected | Compare DNS servers and routes with the baseline. Resolve the endpoint again and confirm a fresh lookup uses the original resolver. |
+
+If Bridger cannot import DNS and routes, use a controlled WireGuard client
+for the lab and keep Bridger acceptance open on both devices.
 
 For the one opt-in client, run the lab probe set above, then:
 
