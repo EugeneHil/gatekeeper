@@ -63,6 +63,14 @@ def run_collector(answers):
     return stream.buffer.getvalue().decode("utf-8"), code
 
 
+class CoverageTests(unittest.TestCase):
+    def test_missing_host_evidence_is_visible_even_when_queries_succeed(self):
+        results = [(title, [], None) for title, _ in host_baseline.QUERIES]
+        report = host_baseline.report(results)
+        for item in ("Host resolvers", "IPv6 forwarding", "Client routes"):
+            self.assertIn(item, report.split("## Verification gaps")[1])
+
+
 @unittest.skipIf(os.name == "nt", "platform: the stand-in is a shell script, and Windows has PowerShell")
 class ReportTests(unittest.TestCase):
     def test_each_query_becomes_a_table_of_its_rows(self):

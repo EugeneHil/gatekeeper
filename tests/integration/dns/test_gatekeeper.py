@@ -164,12 +164,10 @@ class GatekeeperActivationTests(unittest.TestCase):
         stdout_path = os.path.join(output_dir, "stdout.txt")
         stderr_path = os.path.join(output_dir, "stderr.txt")
         try:
-            done = subprocess.run(
-                [BIN] + list(arguments),
-                stdout=open(stdout_path, "w", encoding="utf-8"),
-                stderr=open(stderr_path, "w", encoding="utf-8"),
-                timeout=120,
-            )
+            with open(stdout_path, "w", encoding="utf-8") as output, open(stderr_path, "w", encoding="utf-8") as errors:
+                done = subprocess.run(
+                    [BIN] + list(arguments), stdout=output, stderr=errors, timeout=120
+                )
             done.stdout = self.read_output(stdout_path)
             done.stderr = self.read_output(stderr_path)
             return done
@@ -255,6 +253,12 @@ class GatekeeperActivationTests(unittest.TestCase):
                 self.assert_behaviour(lab)
                 observed, ok = run.Target(lab.host, lab.port, 3.0).batch(
                     (("later.test", "A", False, ("NOERROR", "192.0.2.40")),)
+                )
+                self.assertTrue(ok, observed)
+                retry = self.activate(lab, WIDER_POLICY)
+                self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                observed, ok = run.Target(lab.host, lab.port).batch(
+                    (("later.test", "A", False, "NXDOMAIN"),) + tuple(EXPECTED_BEHAVIOUR)
                 )
                 self.assertTrue(ok, observed)
             finally:

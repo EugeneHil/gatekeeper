@@ -137,7 +137,13 @@ def report(results):
         lines += [table(list(rows[0]), rows), ""]
     if missing:
         lines += ["## Not recorded", "", table(("Query", "Why"), missing), ""]
-    return "\n".join(lines) + "\n" + READING
+    evidence = {title: rows for title, rows, error in results if not error}
+    lines += ["## Verification gaps", "", "- Client routes and DNS require a Bridger device check."]
+    if not any(row.get("ServerAddresses") for row in evidence.get("Host resolvers", [])):
+        lines.append("- Host resolvers have no recorded DNS addresses.")
+    if not any(row.get("AddressFamily") == 23 for row in evidence.get("Interfaces that forward", [])):
+        lines.append("- IPv6 forwarding needs an explicit state check on the tunnel adapter.")
+    return "\n".join(lines) + "\n\n" + READING
 
 
 def write(text, stream=None):

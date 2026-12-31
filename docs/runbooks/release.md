@@ -60,6 +60,21 @@ for [the pilot runbook](pilot.md).
 
 ## Windows loopback rehearsal from v0.1.0
 
+Run the local check with Python, OpenSSL and Unbound on Windows. Use trusted
+packages in separate directories, each with its own SHA256SUMS. Set
+UNBOUND_SBIN to the directory containing the resolver tools if needed.
+
+```powershell
+python tests/integration/dns/rehearse.py old/gatekeeper-v0.1.0-windows-amd64.zip new/gatekeeper-v0.2.0-windows-amd64.zip
+```
+
+The check verifies both hashes, starts each executable in foreground mode
+on loopback and checks the schema 1 to 3 migration, active policy version,
+SQLite integrity and DNS answers. It changes the policy, restores the
+stopped executable, database and policy byte for byte, then restarts the
+old version against a fresh resolver configuration. The temporary lab is
+removed on exit. The historical counter measurements below remain manual.
+
 The tagged v0.1.0 executable created a schema 1 database. Its Windows sampler
 recorded no rows, so the rehearsal seeded one current-day row with 11 allows,
 7 denies and 2 errors. The 0.2.0 build migrated to schema 3, preserved the
