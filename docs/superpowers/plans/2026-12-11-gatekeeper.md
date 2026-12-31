@@ -58,6 +58,8 @@ Runbooks 2026-12-12: [docs/runbooks/pilot.md](../../runbooks/pilot.md) holds the
 
 The counter lab waits for the service startup message before sending its measured batch.
 
+Panel tests use an OS-assigned loopback port to avoid collisions with a running service.
+
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.
