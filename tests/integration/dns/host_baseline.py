@@ -3,12 +3,15 @@
 
     python tests/integration/dns/host_baseline.py > baseline.md
 
-Every query is one PowerShell pipeline of Get-* cmdlets, run by winhost.py. Nothing on the host
-is changed. Nothing is read that can hold a key or a credential: no command line, no WireGuard
+Every query is one PowerShell pipeline of Get-* cmdlets, run by winhost.py. The optional
+--check-bind briefly reserves the three pilot sockets on wg-server. Nothing is read that can
+hold a key or a credential: no command line, no WireGuard
 profile. The report holds internal addresses, so it stays outside Git. ADR 0001 and the
 transcripts take synthetic values only.
 """
 
+import argparse
+import socket
 import sys
 import time
 
@@ -17,6 +20,8 @@ import winhost
 # The pilot values from the handoff. Gatekeeper needs 53 and 9444, Guardian listens on 8443,
 # and 9443 was observed occupied.
 TUNNEL_NETWORK = "192.168.137.0/24"
+TUNNEL_ADDRESS = "192.168.137.1"
+PILOT_BINDINGS = (("UDP", 53), ("TCP", 53), ("TCP", 9444))
 TCP_PORTS = "53, 8443, 9443, 9444"
 DNS_PORT = "53"
 
@@ -42,8 +47,8 @@ QUERIES = (
         " | Select-Object InterfaceAlias, IPAddress, PrefixLength",
     ),
     (
-        "Interfaces that forward",
-        "Get-NetIPInterface | Where-Object { $_.Forwarding -eq 'Enabled' } | Select-Object InterfaceAlias, AddressFamily, Forwarding",
+        "Interface forwarding",
+        "Get-NetIPInterface | Select-Object InterfaceAlias, AddressFamily, Forwarding",
     ),
     ("NAT", "Get-NetNat | Select-Object Name, InternalIPInterfaceAddressPrefix, Active"),
     (
@@ -62,7 +67,7 @@ QUERIES = (
     ("Processes", "Get-CimInstance Win32_Process | Select-Object ProcessId, Name, ExecutablePath"),
     (
         "Host resolvers",
-        "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses }"
+        "Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses }"
         " | Select-Object InterfaceAlias, ServerAddresses",
     ),
 )
@@ -141,8 +146,12 @@ def report(results):
     lines += ["## Verification gaps", "", "- Client routes and DNS require a Bridger device check."]
     if not any(row.get("ServerAddresses") for row in evidence.get("Host resolvers", [])):
         lines.append("- Host resolvers have no recorded DNS addresses.")
-    if not any(row.get("AddressFamily") == 23 for row in evidence.get("Interfaces that forward", [])):
+    tunnel = [named(row) for row in evidence.get("Interface forwarding", [])
+              if row.get("InterfaceAlias") == "wg-server"]
+    if not any(row.get("AddressFamily") == "IPv6" for row in tunnel):
         lines.append("- IPv6 forwarding needs an explicit state check on the tunnel adapter.")
+    elif any(row.get("AddressFamily") == "IPv6" and row.get("Forwarding") != "Disabled" for row in tunnel):
+        lines.append("- IPv6 forwarding on wg-server differs from the disabled pilot baseline.")
     return "\n".join(lines) + "\n\n" + READING
 
 
@@ -152,11 +161,40 @@ def write(text, stream=None):
     stream.buffer.write(text.encode("utf-8", "replace"))
 
 
-def main():
+def check_bindings(address, bindings):
+    """Try exclusive binds without listening or sending traffic. Release each socket immediately."""
+    results = []
+    for protocol, port in bindings:
+        kind = socket.SOCK_DGRAM if protocol == "UDP" else socket.SOCK_STREAM
+        error = ""
+        try:
+            with socket.socket(socket.AF_INET, kind) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind((address, port))
+        except OSError as failure:
+            error = str(failure)
+        results.append({"Protocol": protocol, "Address": address, "Port": port, "Error": error})
+    return results
+
+
+def main(check_bind=False):
     results = collect()
     write(report(results))
-    return 1 if any(error for _, _, error in results) else 0
+    if any(error for _, _, error in results):
+        return 1
+    if not check_bind:
+        return 0
+    addresses = {title: rows for title, rows, _ in results}["Addresses in " + TUNNEL_NETWORK]
+    if not any(row.get("InterfaceAlias") == "wg-server" and row.get("IPAddress") == TUNNEL_ADDRESS
+               for row in addresses):
+        write("\nExclusive bind skipped: wg-server does not own the pilot address.\n")
+        return 1
+    bindings = check_bindings(TUNNEL_ADDRESS, PILOT_BINDINGS)
+    write("\n## Exclusive binds\n\n" + table(list(bindings[0]), bindings) + "\n")
+    return 1 if any(row["Error"] for row in bindings) else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-bind", action="store_true", help="also test exclusive pilot binds on Windows")
+    sys.exit(main(parser.parse_args().check_bind))

@@ -20,6 +20,10 @@ class ProbeError(Exception):
     """A probe received no usable DNS response."""
 
 
+class NoReply(ProbeError):
+    """The target timed out or refused the connection without a DNS reply."""
+
+
 def canonical(name):
     """Lowercase a domain name and give it its trailing dot."""
     return name.lower().rstrip(".") + "."
@@ -43,9 +47,16 @@ class Response:
     def __init__(self, wire):
         if len(wire) < 12:
             raise ProbeError("response shorter than a header")
-        self.id, flags, questions, answers, authority, _ = struct.unpack("!6H", wire[:12])
+        self.id, flags, questions, answers, authority, additional = struct.unpack("!6H", wire[:12])
         self.rcode = RCODES.get(flags & 0xF, "RCODE%d" % (flags & 0xF))
         self.tcp_truncated = bool(flags & 0x0200)
+        # Unbound can refuse a source before echoing the question.
+        if (len(wire) == 12 and flags & 0x8000 and self.rcode == "REFUSED"
+                and not (questions or answers or authority or additional)):
+            self.name = self.qtype = None
+            self.answers = []
+            self.authority = []
+            return
         if questions != 1:
             raise ProbeError("response holds %d questions" % questions)
         self.name, offset = _read_name(wire, 12)
@@ -58,7 +69,7 @@ class Response:
         return [data for _, rtype, _, data in self.answers if rtype == qtype]
 
 
-def query(host, port, name, qtype="A", tcp=False, timeout=3.0):
+def query(host, port, name, qtype="A", tcp=False, timeout=3.0, source=None):
     """Send one query to host:port and return the decoded response.
 
     Raises ProbeError when nothing answers, the response is unreadable or it
@@ -68,13 +79,16 @@ def query(host, port, name, qtype="A", tcp=False, timeout=3.0):
     wire = encode_query(name, qtype, qid)
     try:
         if tcp:
-            reply = _exchange_tcp(host, port, wire, timeout)
+            reply = _exchange_tcp(host, port, wire, timeout, source)
         else:
-            reply = _exchange_udp(host, port, wire, timeout)
+            reply = _exchange_udp(host, port, wire, timeout, source)
         response = Response(reply)
+    except (TimeoutError, ConnectionRefusedError, ConnectionResetError) as error:
+        raise NoReply(error.strerror or str(error) or error.__class__.__name__) from None
     except (OSError, struct.error) as error:
         raise ProbeError(error.strerror or str(error) or error.__class__.__name__) from None
-    if response.id != qid or response.name != canonical(name) or response.qtype != qtype:
+    if response.id != qid or (response.name is not None and
+                              (response.name != canonical(name) or response.qtype != qtype)):
         raise ProbeError("response does not match the query")
     return response
 
@@ -140,25 +154,9 @@ def _read_data(wire, offset, rtype, rdlength):
     return wire[offset:offset + rdlength].hex()
 
 
-def query_from(source, host, port, name, qtype="A", timeout=3.0):
-    """Send one UDP query to host:port from the source address |source| and
-    return the decoded response. The resolver picks its view by the client's
-    address, so the per-peer checks need a second loopback address to speak
-    from. Raises ProbeError like query()."""
-    qid = struct.unpack("!H", os.urandom(2))[0] or 1
-    wire = encode_query(name, qtype, qid)
-    try:
-        with _socket(host, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(timeout)
-            sock.bind((source, 0))
-            sock.connect((host, port))
-            sock.send(wire)
-            response = Response(sock.recv(65535))
-    except (OSError, struct.error) as error:
-        raise ProbeError(error.strerror or str(error) or error.__class__.__name__) from None
-    if response.id != qid or response.name != canonical(name) or response.qtype != qtype:
-        raise ProbeError("response does not match the query")
-    return response
+def query_from(source, host, port, name, qtype="A", timeout=3.0, tcp=False):
+    """Probe the resolver from a specific local address on either transport."""
+    return query(host, port, name, qtype, tcp=tcp, timeout=timeout, source=source)
 
 
 def can_bind(address):
@@ -172,29 +170,40 @@ def can_bind(address):
         return False
 
 
-def _exchange_udp(host, port, wire, timeout):
+def _exchange_udp(host, port, wire, timeout, source):
     with _socket(host, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
+        if source:
+            sock.bind((source, 0))
         sock.connect((host, port))
         sock.send(wire)
         return sock.recv(65535)
 
 
-def _exchange_tcp(host, port, wire, timeout):
+def _exchange_tcp(host, port, wire, timeout, source):
     with _socket(host, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
+        if source:
+            sock.bind((source, 0))
         sock.connect((host, port))
         sock.sendall(struct.pack("!H", len(wire)) + wire)
         length = struct.unpack("!H", _read_exact(sock, 2))[0]
-        return _read_exact(sock, length)
+        return _read_exact(sock, length, started=True)
 
 
-def _read_exact(sock, count):
+def _read_exact(sock, count, started=False):
     data = b""
     while len(data) < count:
-        chunk = sock.recv(count - len(data))
+        try:
+            chunk = sock.recv(count - len(data))
+        except (TimeoutError, ConnectionResetError) as error:
+            if started or data:
+                raise ProbeError("incomplete TCP response") from error
+            raise
         if not chunk:
-            raise ProbeError("connection closed before the response arrived")
+            if started or data:
+                raise ProbeError("incomplete TCP response")
+            raise NoReply("connection closed before the response arrived")
         data += chunk
     return data
 

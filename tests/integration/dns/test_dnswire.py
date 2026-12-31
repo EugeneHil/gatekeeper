@@ -4,6 +4,7 @@ import socket
 import struct
 import threading
 import unittest
+from unittest.mock import patch
 
 import dnswire
 
@@ -127,6 +128,23 @@ class DecodeTests(unittest.TestCase):
 
 
 class QueryTests(unittest.TestCase):
+    def test_header_only_refusal_must_match_the_query_id(self):
+        def refuse(host, port, wire, timeout, source):
+            return wire[:2] + struct.pack("!5H", 0x8185, 0, 0, 0, 0)
+
+        with patch("dnswire._exchange_udp", side_effect=refuse):
+            answer = dnswire.query("127.0.0.1", 53, "otherexample.test")
+            self.assertEqual(answer.rcode, "REFUSED")
+        with patch("dnswire._exchange_udp", return_value=struct.pack("!6H", 0, 0x8185, 0, 0, 0, 0)):
+            with self.assertRaisesRegex(dnswire.ProbeError, "does not match"):
+                dnswire.query("127.0.0.1", 53, "otherexample.test")
+
+    def test_tcp_can_use_the_same_source_as_udp(self):
+        upstream = FakeUpstream("tcp")
+        response = dnswire.query_from("127.0.0.1", "127.0.0.1", upstream.port, "otherexample.test", tcp=True)
+        self.assertEqual(response.addresses(), ["198.51.100.30"])
+        upstream.join()
+
     def test_udp_query_returns_the_answer(self):
         upstream = FakeUpstream("udp")
         response = dnswire.query("127.0.0.1", upstream.port, "otherexample.test", timeout=3)

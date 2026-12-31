@@ -42,6 +42,12 @@ On 2026-12-11 Bridger on GitHub had no tunnel code. Its `develop` branch (c999e0
 
 The [DNS fixture](../tests/integration/dns/README.md) gives the commands for the resolver host, `run.py serve --listen 192.168.137.1 --port 53 --allow 192.168.137.0/24`, and for a peer, `run.py probe --target 192.168.137.1:53`. It needs Unbound, Python and `openssl` on `PATH` on the host; neither `unbound-control-setup` script is used. Neither command has run on the host or through the tunnel. Before that session, `python tests/integration/dns/host_baseline.py > baseline.md` records the host rows ADR 0001 marks unverified. It only reads, and its output stays outside Git. CI runs the lab on GitHub's Ubuntu and Windows runners; see the [lab README](../tests/integration/dns/README.md) for what that showed about Unbound 1.26.3 on Windows. The loopback run already changed the resolver record: each policy rule needs two RPZ records, and Gatekeeper has to run `unbound-checkconf` on a candidate before every reload.
 
+The [pilot runbook](runbooks/pilot.md) now includes the optional exclusive
+bind check, source-bound UDP and TCP probes and a per-device evidence table.
+The [DNS lab](../tests/integration/dns/README.md) distinguishes DNS REFUSED
+from firewall silence. Confirm the outside route and firewall drops on the
+pilot network before enrolling a client.
+
 ## Pilot and recovery
 
 Obtain explicit rollout approval before touching the live network. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.

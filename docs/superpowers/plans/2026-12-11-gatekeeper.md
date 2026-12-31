@@ -24,6 +24,12 @@ Progress 2026-12-11: [ADR 0001](../../adr/0001-dns-topology.md) and [ADR 0002](.
 
 Later on 2026-12-11 the same PR made the fixture run on Windows and added what its first CI runs showed. [CI](../../../.github/workflows/dns-lab.yml) runs the tests on GitHub's Ubuntu and Windows runners when the lab changes, and fails when a test is skipped without naming a platform. The lab passed its 25 checks on loopback on macOS with Unbound 1.22.0, on Ubuntu with 1.24.2 and on Windows Server 2025 with 1.26.3, the pilot resolver version. Two results there change what GK-3 has to build. On 1.26.3 for Windows, `unbound-checkconf` exits 0 on a malformed and on a missing policy file, and a reload of the malformed file leaves the resolver running without the blocks. The Windows installer carries no Authenticode signature. [ADR 0002](../../adr/0002-resolver-selection.md) records both. `host_baseline.py` records the host rows of [ADR 0001](../../adr/0001-dns-topology.md) in one read-only run; it has not run on the pilot host.
 
+Preflight tools are ready for the [pilot checks](../../runbooks/pilot.md).
+The Windows collector reports IPv4 and IPv6 DNS and forwarding, with an
+opt-in exclusive bind test. The loopback fixture checks source selection on
+both transports. Keep the four items open until the host, tunnel and both
+Bridger devices have supplied the remaining evidence.
+
 ## GK-3 · Deliver one domain policy
 
 - [x] Add failing tests in tests/policy for exact names, subdomains, label boundaries, case, trailing dots, invalid rules and explicit allow exceptions. Example: block example.test and its children, allow safe.example.test, preserve otherexample.test.

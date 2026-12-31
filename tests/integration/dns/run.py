@@ -210,7 +210,7 @@ def tidy(text, workdir):
 
 
 def silent(result):
-    return not isinstance(result, dnswire.Response)
+    return isinstance(result, dnswire.NoReply)
 
 
 def satisfies(result, expected):
@@ -256,19 +256,23 @@ class Report:
 class Target:
     """Sends probes to one resolver address."""
 
-    def __init__(self, host, port, timeout=3.0):
+    def __init__(self, host, port, timeout=3.0, source=None):
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.source = source
         self.names = set()
 
     def ask(self, name, qtype="A", tcp=False, timeout=None):
-        """Send one query. A failed probe returns as its error text, not as a Response."""
+        """Return a response, a NoReply for silence, or a diagnostic for other errors."""
         self.names.add(dnswire.canonical(name))
         try:
-            return dnswire.query(self.host, self.port, name, qtype, tcp=tcp, timeout=timeout or self.timeout)
+            return dnswire.query(self.host, self.port, name, qtype, tcp=tcp,
+                                 timeout=timeout or self.timeout, source=self.source)
+        except dnswire.NoReply as error:
+            return dnswire.NoReply("no answer: %s" % error)
         except dnswire.ProbeError as error:
-            return "no answer: %s" % error
+            return "probe failed: %s" % error
 
     def batch(self, cases):
         """Run (name, type, tcp, expected) probes. Return what was seen and whether all of them satisfy their expectation."""
@@ -1022,8 +1026,8 @@ def shut_down(lab, report):
         report.check("Lab stops both daemons", "both stopped", str(error), False)
 
 
-def perform_probe(host, port, silence=False, timeout=3.0):
-    target = Target(host, port, timeout)
+def perform_probe(host, port, silence=False, timeout=3.0, source=None):
+    target = Target(host, port, timeout, source)
     report = Report([])
     if silence:
         observed, ok = target.batch((("otherexample.test", "A", tcp, SILENT) for tcp in (False, True)))
@@ -1071,7 +1075,7 @@ def serve_command(options):
 
 def probe_command(options):
     host, _, port = options.target.rpartition(":")
-    report = perform_probe(host.strip("[]"), int(port), options.expect_silence, options.timeout)
+    report = perform_probe(host.strip("[]"), int(port), options.expect_silence, options.timeout, options.source)
     print_report(report)
     return 0 if report.passed else 1
 
@@ -1094,6 +1098,7 @@ def parse_args(argv):
         command.add_argument("--scope", default=LOCAL_SCOPE, help="local only: first line of the transcript, naming where the lab ran")
     probe = commands.add_parser("probe")
     probe.add_argument("--target", required=True, help="HOST:PORT of a served resolver")
+    probe.add_argument("--source", help="local address to bind for both UDP and TCP")
     probe.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")
     probe.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
     options = parser.parse_args(argv)

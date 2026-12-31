@@ -3,9 +3,11 @@
 import io
 import os
 import re
+import socket
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import host_baseline
 from test_winhost import Answer, powershell_on_path
@@ -64,6 +66,28 @@ def run_collector(answers):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_bind_check_requires_the_approved_address_on_the_tunnel(self):
+        result = [("Addresses in " + host_baseline.TUNNEL_NETWORK,
+                   [{"InterfaceAlias": "Ethernet", "IPAddress": host_baseline.TUNNEL_ADDRESS}], None)]
+        with patch("host_baseline.collect", return_value=result), patch("host_baseline.write"), \
+                patch("host_baseline.check_bindings") as bind:
+            self.assertEqual(host_baseline.main(check_bind=True), 1)
+            bind.assert_not_called()
+
+    def test_forwarding_must_be_explicit_on_the_tunnel_for_both_powershell_versions(self):
+        for family, state in ((23, 0), ("IPv6", "Disabled")):
+            rows = [{"InterfaceAlias": "wg-server", "AddressFamily": family, "Forwarding": state}]
+            report = host_baseline.report([("Interface forwarding", rows, None)])
+            self.assertNotIn("IPv6 forwarding", report.split("## Verification gaps")[1])
+            rows[0]["InterfaceAlias"] = "Ethernet"
+            report = host_baseline.report([("Interface forwarding", rows, None)])
+            self.assertIn("IPv6 forwarding", report.split("## Verification gaps")[1])
+
+    def test_queries_include_disabled_forwarding_and_ipv6_dns(self):
+        queries = dict(host_baseline.QUERIES)
+        self.assertNotIn("Where-Object", queries["Interface forwarding"])
+        self.assertNotIn("-AddressFamily IPv4", queries["Host resolvers"])
+
     def test_missing_host_evidence_is_visible_even_when_queries_succeed(self):
         results = [(title, [], None) for title, _ in host_baseline.QUERIES]
         report = host_baseline.report(results)
@@ -154,6 +178,20 @@ class SafetyTests(unittest.TestCase):
     def test_no_query_reads_a_command_line(self):
         for title, pipeline in host_baseline.QUERIES:
             self.assertNotIn("CommandLine", pipeline, title)
+
+
+@unittest.skipUnless(os.name == "nt", "platform: Windows exclusive socket binding")
+class BindTests(unittest.TestCase):
+    def test_conflict_is_reported_and_free_sockets_are_released(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            port = occupied.getsockname()[1]
+            checks = (("TCP", port), ("UDP", port))
+            results = host_baseline.check_bindings("127.0.0.1", checks)
+            self.assertTrue(results[0]["Error"])
+            self.assertFalse(results[1]["Error"])
+            self.assertEqual(host_baseline.check_bindings("127.0.0.1", checks), results)
+        self.assertFalse(any(row["Error"] for row in host_baseline.check_bindings("127.0.0.1", checks)))
 
 
 class OutputTests(unittest.TestCase):
