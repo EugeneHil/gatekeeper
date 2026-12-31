@@ -73,7 +73,12 @@ on loopback and checks the schema 1 to 3 migration, active policy version,
 SQLite integrity and DNS answers. It changes the policy, restores the
 stopped executable, database and policy byte for byte, then restarts the
 old version against a fresh resolver configuration. The temporary lab is
-removed on exit. The historical counter measurements below remain manual.
+removed on exit. The check snapshots counters by policy and UTC day before
+the upgrade. If the previous sampler recorded no rows, it reports that and
+seeds the row described below. It checks exact preservation at migration,
+waits for at least two new allows and two denies on the active policy, and
+compares every restored row after the old service starts, before new probes.
+After those probes it checks that no historical row or count was lost.
 
 The tagged v0.1.0 executable created a schema 1 database. Its Windows sampler
 recorded no rows, so the rehearsal seeded one current-day row with 11 allows,
