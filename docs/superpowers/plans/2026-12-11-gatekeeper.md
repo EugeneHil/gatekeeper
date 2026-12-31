@@ -65,5 +65,5 @@ Concurrent local DNS labs use separate loopback port blocks. Explicit port setti
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.
-  The manual workflow now hashes the complete Windows ZIP. Host staging and rollback remain open.
+  The manual workflow now hashes the complete Windows ZIP. The v0.1.0 to 0.2.0 loopback migration and rollback passed. Host staging and rollback remain open.
 - [ ] Use a develop to main release PR and a vX.Y.Z tag. Limit deployment credentials to the release environment. Verify the target host key and keep prior artifacts and policy versions for recovery.
