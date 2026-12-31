@@ -90,6 +90,8 @@ Panel verification after #16 and #24 (macOS, 2026-12-30, develop 935f4c9): line 
 
 ## GK-5 readiness
 
+The Windows loopback upgrade from v0.1.0 and rollback are recorded in the release runbook. Recovery now preserves the active version when the policy source is unchanged.
+
 The manual release workflow publishes the versioned Windows ZIP and its
 SHA-256 manifest together. Verify the inner ZIP before unpacking it.
 
