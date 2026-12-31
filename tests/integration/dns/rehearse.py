@@ -33,8 +33,19 @@ def unpack(archive, target):
 
 @contextmanager
 def serve(binary, config):
-    process = subprocess.Popen([binary, "serve", "--config", config])
+    log = binary.with_suffix(".stdout")
+    with log.open("wb") as output:
+        process = subprocess.Popen([binary, "serve", "--config", config], stdout=output)
     try:
+        # The lab's initial RPZ already gives the expected answers. Wait for
+        # the CLI to finish recovery and its first sample before probing DNS.
+        deadline = time.monotonic() + 60
+        while b"service running" not in log.read_bytes():
+            if process.poll() is not None:
+                raise RuntimeError(f"Service exited with {process.returncode}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Service did not announce readiness")
+            time.sleep(0.2)
         yield process
     finally:
         process.terminate()

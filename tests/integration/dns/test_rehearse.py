@@ -2,9 +2,19 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
-from rehearse import unpack
+from rehearse import serve, unpack
+
+
+class StartupTests(unittest.TestCase):
+    def test_a_process_that_exits_before_readiness_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("rehearse.subprocess.Popen") as popen:
+            popen.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                with serve(Path(tmp) / "gatekeeper.exe", Path(tmp) / "config.json"):
+                    self.fail("The service never announced readiness")
 
 
 class PackageTests(unittest.TestCase):
