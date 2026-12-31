@@ -1,11 +1,57 @@
+from contextlib import closing
 import hashlib
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from rehearse import serve, unpack
+from rehearse import active_version, counter_snapshot, require_restored, saved_counters, serve, unpack, wait_for_growth
+
+
+class CounterTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.database = Path(root.name) / "store.sqlite"
+        with closing(sqlite3.connect(self.database)) as store, store:
+            store.execute("PRAGMA journal_mode=WAL")
+            store.execute("CREATE TABLE gatekeeper_schema(version)")
+            store.execute("INSERT INTO gatekeeper_schema VALUES (1)")
+            store.execute("CREATE TABLE policies(version, active)")
+            store.execute("INSERT INTO policies VALUES (1, 1)")
+            store.execute("CREATE TABLE counters(policy_version, day, allow, deny, error)")
+            store.execute("INSERT INTO counters VALUES (1, '2026-12-30', 11, 7, 2)")
+        self.saved = counter_snapshot(self.database)
+
+    def test_only_empty_stores_need_a_seed_for_the_active_version(self):
+        version = active_version(self.database, 1)
+        self.assertEqual(saved_counters(self.database, version), self.saved)
+        with closing(sqlite3.connect(self.database)) as store, store:
+            store.execute("DELETE FROM counters")
+        seeded = saved_counters(self.database, version)
+        self.assertEqual(list(seeded.values()), [(11, 7, 2)])
+        self.assertEqual(next(iter(seeded))[0], 1)
+        self.assertFalse(Path(str(self.database) + "-wal").exists())
+
+    def test_growth_must_belong_to_the_active_policy_and_preserve_history(self):
+        extra = {(2, "2026-12-31"): (3, 2, 0)}
+        with patch("rehearse.counter_snapshot", return_value=self.saved | extra), \
+                patch("rehearse.time.monotonic", side_effect=[0, 31]):
+            with self.assertRaisesRegex(RuntimeError, "growth"):
+                wait_for_growth(self.database, self.saved, 1)
+        with patch("rehearse.counter_snapshot", return_value={(1, "2026-12-31"): (20, 10, 2)}):
+            with self.assertRaisesRegex(RuntimeError, "lost"):
+                wait_for_growth(self.database, self.saved, 1)
+        expected = self.saved | {(1, "2026-12-31"): (3, 2, 0)}
+        with patch("rehearse.counter_snapshot", return_value=expected):
+            self.assertEqual(wait_for_growth(self.database, self.saved, 1), expected)
+
+    def test_rollback_rejects_an_extra_row_even_if_totals_match(self):
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            require_restored(self.saved, self.saved | {(2, "2026-12-31"): (0, 0, 0)})
+        require_restored(self.saved, self.saved)
 
 
 class StartupTests(unittest.TestCase):

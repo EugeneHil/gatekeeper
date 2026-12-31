@@ -80,8 +80,57 @@ def active_version(database, schema):
             raise RuntimeError(f"Expected schema {schema}")
         if store.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or store.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Database integrity check failed")
-        version, = store.execute("SELECT version FROM policies WHERE active = 1").fetchall()
+        (version,), = store.execute("SELECT version FROM policies WHERE active = 1").fetchall()
         return version
+
+
+def counter_snapshot(database):
+    # A read-only connection can leave an empty WAL behind after the last read.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as store:
+        rows = store.execute("SELECT policy_version, day, allow, deny, error FROM counters")
+        return {(version, day): (allow, deny, error) for version, day, allow, deny, error in rows}
+
+
+def saved_counters(database, version):
+    saved = counter_snapshot(database)
+    if not saved:
+        print("Previous sampler recorded no rows. Seeding 11 allows, 7 denies and 2 errors.")
+        with closing(sqlite3.connect(database)) as store, store:
+            store.execute(
+                "INSERT INTO counters (policy_version, day, allow, deny, error) VALUES (?, date('now'), 11, 7, 2)",
+                (version,),
+            )
+        saved = counter_snapshot(database)
+    print(f"Before upgrade: {saved}")
+    return saved
+
+
+def require_history(saved, current):
+    for key, counts in saved.items():
+        if key not in current or any(new < old for new, old in zip(current[key], counts)):
+            raise RuntimeError(f"Counter history lost for {key}: {saved} -> {current}")
+
+
+def wait_for_growth(database, saved, version):
+    # A run can cross midnight UTC. Count only the active policy's deltas.
+    deadline = time.monotonic() + 30
+    while True:
+        current = counter_snapshot(database)
+        require_history(saved, current)
+        deltas = [
+            tuple(new - old for new, old in zip(counts, saved.get(key, (0, 0, 0))))
+            for key, counts in current.items() if key[0] == version
+        ]
+        if sum(row[0] for row in deltas) >= 2 and sum(row[1] for row in deltas) >= 2:
+            return current
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Missing counter growth for policy {version}: {saved} -> {current}")
+        time.sleep(0.5)
+
+
+def require_restored(saved, current):
+    if current != saved:
+        raise RuntimeError(f"Counter rollback mismatch: expected {saved}, received {current}")
 
 
 def rehearse(previous, candidate, root):
@@ -106,7 +155,9 @@ def rehearse(previous, candidate, root):
         allowed = ("NOERROR", "192.0.2.40")
         with serve(binary, config) as process:
             verify(process, lab, allowed)
+            time.sleep(settings["pollSeconds"] * 2)
         version = active_version(database, 1)
+        saved = saved_counters(database, version)
         if any(Path(str(database) + suffix).exists() for suffix in ("-wal", "-journal")):
             raise RuntimeError("Database backup requires a clean SQLite shutdown")
         files = (binary, database, policy)
@@ -114,9 +165,16 @@ def rehearse(previous, candidate, root):
             shutil.copyfile(path, backup / path.name)
         shutil.copyfile(upgrade, binary)
         with serve(binary, config) as process:
-            verify(process, lab, allowed)
             if active_version(database, 3) != version:
                 raise RuntimeError("Upgrade changed the active policy version")
+            migrated = counter_snapshot(database)
+            if migrated != saved:
+                raise RuntimeError(f"Migration changed counters: {saved} -> {migrated}")
+            # Each batch includes a denied name and two allowed names.
+            verify(process, lab, allowed)
+            verify(process, lab, allowed)
+            current = wait_for_growth(database, saved, version)
+            print(f"After upgrade probes: {current}")
             write_json(policy, WIDER_POLICY)
             verify(process, lab, "NXDOMAIN")
         lab.stop(lab.resolver_conf, lab.control_ok)
@@ -130,8 +188,14 @@ def rehearse(previous, candidate, root):
         lab.write_files()
         lab.start_resolver()
         with serve(binary, config) as process:
+            require_restored(saved, counter_snapshot(database))
+            print(f"Restored counters: {saved}")
             verify(process, lab, allowed)
+            time.sleep(settings["pollSeconds"] * 2)
         active_version(database, 1)
+        after = counter_snapshot(database)
+        require_history(saved, after)
+        print(f"After rollback probes: {after}")
     finally:
         lab.stop_all()
 
