@@ -16,14 +16,18 @@ import argparse
 import ipaddress
 import os
 import platform
+import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import weakref
+from contextlib import ExitStack
 from collections import namedtuple
 
 import dnswire
@@ -300,16 +304,46 @@ def stateless_checks(target, report):
     report.check("A name missing upstream keeps the upstream NXDOMAIN", "NXDOMAIN with SOA", describe(missing), satisfies(missing, "NXDOMAIN with SOA"))
 
 
+def reserve_local_ports(options):
+    """Keep one loopback socket per block until the lab releases its workdir.
+
+    The six service ports must be free for Unbound itself to bind. Other labs
+    claim the same guard before probing, so they cannot pick this block too.
+    """
+    for _ in range(64):
+        base = random.randrange(20000, 40000, 8)
+        guard = socket.socket()
+        try:
+            guard.bind(("127.0.0.1", base))
+            with ExitStack() as probes:
+                for offset in range(1, 7):
+                    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                        probe = probes.enter_context(socket.socket(socket.AF_INET, kind))
+                        probe.bind(("127.0.0.1", base + offset))
+        except OSError:
+            guard.close()
+            continue
+        options.upstream_port = base + 1
+        options.port = base + 2
+        options.control_port = base + 4
+        return guard
+    raise LabError("no free local DNS lab port block")
+
+
 class Lab(Target):
     """Work directory, Unbound processes and policy activation for one lab session."""
 
     def __init__(self, options):
-        Target.__init__(self, options.listen, options.port, options.timeout)
         if ipaddress.ip_address(options.listen).is_unspecified:
             raise LabError("%s is a wildcard address; --listen takes one address of this host" % options.listen)
         self.o = options
         sbin = options.sbindir or self.find_sbindir()
         tools = [self.binary(sbin, name) for name in UNBOUND_PROGRAMS]
+        self.release_ports = None
+        if options.mode == "local" and options.port is None:
+            guard = reserve_local_ports(options)
+            self.release_ports = weakref.finalize(self, guard.close)
+        Target.__init__(self, options.listen, options.port, options.timeout)
         self.owns_workdir = not options.workdir
         self.workdir = options.workdir or tempfile.mkdtemp(prefix="gatekeeper-dns-")
         os.makedirs(os.path.join(self.workdir, "policy"), exist_ok=True)
@@ -362,6 +396,8 @@ class Lab(Target):
 
     def remove_workdir(self):
         """Remove the temporary directory, with the control keys in it. A directory the lab was given stays."""
+        if self.release_ports is not None:
+            self.release_ports()
         if not self.owns_workdir:
             return
         deadline = time.monotonic() + STOP_SECONDS
@@ -1046,10 +1082,10 @@ def parse_args(argv):
         command = commands.add_parser(name)
         command.add_argument("--sbindir", help="directory with unbound, unbound-control and unbound-checkconf")
         command.add_argument("--listen", default="127.0.0.1", help="address the resolver binds; never a wildcard (default: 127.0.0.1)")
-        command.add_argument("--port", type=int, default=5302, help="resolver port (default: 5302)")
+        command.add_argument("--port", type=int, help="resolver port (local: automatic, serve: 5302)")
         command.add_argument("--allow", default="127.0.0.0/8", help="clients allowed to query, as a CIDR range (default: 127.0.0.0/8)")
-        command.add_argument("--upstream-port", type=int, default=5301, help="controlled upstream port on loopback (default: 5301)")
-        command.add_argument("--control-port", type=int, default=8953, help="unbound-control port on loopback (default: 8953)")
+        command.add_argument("--upstream-port", type=int, help="controlled upstream port on loopback")
+        command.add_argument("--control-port", type=int, help="unbound-control port on loopback")
         command.add_argument("--workdir", help="keep every file here instead of a temporary directory")
         command.add_argument("--keep", action="store_true", help="keep the temporary directory after the run")
         command.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
@@ -1059,7 +1095,16 @@ def parse_args(argv):
     probe.add_argument("--target", required=True, help="HOST:PORT of a served resolver")
     probe.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")
     probe.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    if options.mode == "serve" or (options.mode == "local" and any(
+            port is not None for port in (options.port, options.upstream_port, options.control_port))):
+        if options.port is None:
+            options.port = 5302
+        if options.upstream_port is None:
+            options.upstream_port = 5301
+        if options.control_port is None:
+            options.control_port = 8953
+    return options
 
 
 def main(argv=None):

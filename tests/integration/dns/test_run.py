@@ -456,6 +456,27 @@ class ListenAddressTests(unittest.TestCase):
 
 
 class LabSetupTests(unittest.TestCase):
+    def test_explicit_ports_and_serve_keep_the_fixed_defaults(self):
+        for args in (["serve"], ["local", "--port", "5302"], ["local", "--control-port", "8953"]):
+            options = run.parse_args(args)
+            self.assertEqual((options.port, options.upstream_port, options.control_port), (5302, 5301, 8953))
+
+    @unittest.skipUnless(UNBOUND_INSTALLED, "unbound is not installed")
+    def test_two_local_labs_use_disjoint_dns_and_control_ports(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            a, b = self.lab(first), self.lab(second)
+            try:
+                def ports(lab):
+                    return {lab.port, lab.port + 1, lab.o.upstream_port,
+                            lab.o.control_port, lab.o.control_port + 1, lab.o.control_port + 2}
+
+                self.assertEqual(len(ports(a)), 6)
+                self.assertEqual(len(ports(b)), 6)
+                self.assertTrue(ports(a).isdisjoint(ports(b)))
+            finally:
+                a.remove_workdir()
+                b.remove_workdir()
+
     @staticmethod
     def lab(tmp):
         return run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
