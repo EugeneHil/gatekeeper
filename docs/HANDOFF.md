@@ -88,4 +88,7 @@ Panel verification after #16 and #24 (macOS, 2026-12-30, develop 935f4c9): line 
 
 ## GK-5 readiness
 
+The manual release workflow publishes the versioned Windows ZIP and its
+SHA-256 manifest together. Verify the inner ZIP before unpacking it.
+
 The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the manual artifact workflow (#21) builds and hashes the Windows package. Host deployment awaits a credential design.
