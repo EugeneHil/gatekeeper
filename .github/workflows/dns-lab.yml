@@ -1,10 +1,10 @@
 name: DNS lab
 on:
   pull_request:
-    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
   push:
     branches: [develop]
-    paths: [.github/workflows/dns-lab.yml, "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
+    paths: [.github/workflows/dns-lab.yml, "scripts/package-windows.ps1", "tests/integration/dns/**", "src/**", "CMakeLists.txt", "cmake/**", "vcpkg.json", "CMakePresets.json"]
 permissions:
   contents: read
 jobs:
@@ -113,3 +113,34 @@ jobs:
           echo "TRANSCRIPT BEGIN"
           cat "$transcript"
           echo "TRANSCRIPT END"
+      - name: Check out the v0.1.0 baseline
+        if: runner.os == 'Windows'
+        uses: actions/checkout@v7
+        with:
+          # Pin the peeled release commit so a moved tag cannot change the baseline.
+          ref: dd53a2ff4341aeb5480f36aec84f5a67739ec842
+          path: previous
+          persist-credentials: false
+      - name: Rehearse Windows upgrade, counter migration and rollback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          UNBOUND_SBIN: 'C:\Program Files\Unbound'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($source in @('previous', '.')) {
+            Push-Location $source
+            try {
+              cmake --preset windows-release -DGATEKEEPER_BUILD_TESTS=OFF
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cmake --build --preset windows-release --target gatekeeper
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+          }
+          $tag = 'v' + (Get-Content vcpkg.json -Raw | ConvertFrom-Json).version
+          $old = ./scripts/package-windows.ps1 -Source previous -Tag v0.1.0 -Destination "$env:RUNNER_TEMP/old"
+          $new = ./scripts/package-windows.ps1 -Source . -Tag $tag -Destination "$env:RUNNER_TEMP/new"
+          python tests/integration/dns/rehearse.py $old $new
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
