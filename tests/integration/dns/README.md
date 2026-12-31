@@ -65,6 +65,24 @@ after the outside check and verify the outside route and firewall drops.
 The Linux loopback ACL test verifies that a second source receives REFUSED
 on both transports. It exercises resolver ACLs without testing the firewall.
 
+## Per-peer policy probes
+
+Use the controlled upstream in `test.zone` and the real service with a peer
+policy containing just one block. The peer must own its source address.
+For a peer blocking `example.test`, run:
+
+```sh
+python3 run.py probe --target 192.168.137.1:53 --source 192.168.137.2 --peer-block example.test
+```
+
+Use `--peer-block otherexample.test` for the inverse policy. Use
+`--peer-block none` for an untagged source while another peer is enrolled.
+The probe checks both names for A and AAAA over UDP and TCP. It requires
+NXDOMAIN for the blocked name and the exact fixture addresses for allowed
+names. After the last withdrawal, check the restored global policy with
+the original baseline probe. These checks cover DNS behavior. Verify
+WireGuard source ownership and rejection separately on the pilot network.
+
 ## Host baseline
 
 ```sh
