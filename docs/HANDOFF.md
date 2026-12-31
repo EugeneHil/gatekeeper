@@ -2,7 +2,7 @@
 
 ## Start here
 
-The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. The service and DNS lab are in place. The pilot awaits host verification. Read [AGENTS.md](../AGENTS.md), the [service architecture](design/service-architecture.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
+The owner approved a DNS-first pilot on the Windows VPS shared with Guardian Server and WireGuard. This repository contains the plan and engineering checks. The service and DNS lab are in place. The pilot awaits Mac and iPhone verification. Read [AGENTS.md](../AGENTS.md), the [service architecture](design/service-architecture.md) and the [implementation checklist](superpowers/plans/2026-12-11-gatekeeper.md). Update the checklist and this handoff in each PR.
 
 [ADR 0001](adr/0001-dns-topology.md) and [ADR 0002](adr/0002-resolver-selection.md) are Proposed. They record the topology baseline and select Unbound. A loopback run on macOS with Unbound 1.22.0 passed the resolver checks that need no tunnel; its transcript is in [tests/integration/dns](../tests/integration/dns). Confirm every item ADR 0001 marks unverified, then pass the verification list in ADR 0002 on the host before accepting that choice or superseding it.
 
@@ -50,7 +50,21 @@ pilot network before enrolling a client.
 
 ## Pilot and recovery
 
-Obtain explicit rollout approval before touching the live network. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.
+**2026-12-31. Paused at [pilot preconditions](runbooks/pilot.md#0-preconditions-host), before installation.** The owner approved the pilot. Gatekeeper has no live listener or service. Client settings and firewall rules are unchanged. Resume with client verification under [ADR 0001](adr/0001-dns-topology.md#unverified-items).
+
+Verified on the Windows Server 2022 host (build 20348):
+
+- The WireGuard tunnel service starts automatically and was running. The tunnel owned the expected address. IPv4 NAT and forwarding were active and IPv6 forwarding was disabled. The peer address was reachable. That observation alone cannot identify the device.
+- No local DNS listener was found on port 53. The host uses resolvers on its uplink. The baseline collector bound and released UDP 53, TCP 53 and TCP 9445 exclusively on the tunnel. Herald still owns TCP 9444. Set the panel port explicitly to 9445.
+- Guardian returned HTTP 200 on HTTPS `/healthz` at TCP 8443. The Unbound 1.26.3 installer SHA-256 matched the value published by NLnet Labs.
+
+Before installation, check the following separately on the Mac and iPhone:
+
+1. Identify which device uses the observed peer address. Record the OS and Bridger build, original DNS servers and routes outside Git. Resolve the VPN endpoint and identify the interface used to reach the resolver.
+2. With the existing tunnel connected, verify the peer address, handshake and route to the gateway. Check the selected DNS servers and interfaces for IPv4 and IPv6. Observe whether DNS can bypass the tunnel. After disconnecting, confirm the original routes and DNS resolution return.
+3. Once both client records are complete, repeat the exclusive binds and Guardian health check immediately before installation. Before enrolling one opt-in client, verify outside-VPN rejection over UDP and TCP. Follow the runbook for source-bound probes, network transitions and rollback.
+
+Follow the approved pilot scope. Record the original client DNS and route settings outside Git. Start with one opt-in client. Verify VPN handshake, allowed and blocked synthetic lookups, authenticated admin access, and Guardian health. On failure restore the previous client DNS and routes first, reconnect, verify baseline resolution, then stop Gatekeeper and remove only its own firewall rules. Recheck Guardian and VPN health. Postpone release until the rollback rehearsal passes.
 
 Guardian reference material is optional for orientation. See guardian-server/CLAUDE.md, its .github/workflows and docs/vps-setup.md, guardian-core/tooling/github and bridger/docs/superpowers. Apply this repository's settings and service names.
 
@@ -113,4 +127,4 @@ verifies the Windows ZIP against the build and publishes it with SHA256SUMS.
 Use `scripts/verify_windows_package.py` before unpacking. The loopback
 rehearsal checks CLI resolver status, DNS, policy and counter recovery.
 
-The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). Both wait on the host rows of ADR 0001 and the owner's rollout approval; the manual artifact workflow (#21) builds and hashes the Windows package. Host deployment awaits a credential design.
+The rehearsal material is ready on paper: [docs/runbooks/pilot.md](runbooks/pilot.md) (install, first run, per-client verification, rollback, uninstall, the observed limits) and [docs/runbooks/release.md](runbooks/release.md) (semver on main, the release PR rules, artifact naming and hashing, the rollback shape). The pilot awaits client verification and the release awaits the pilot results. The manual artifact workflow (#21) builds and hashes the Windows package. Host deployment awaits a credential design.
