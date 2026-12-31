@@ -5,9 +5,11 @@ GK-4 lifecycle works against Unbound on the platforms CI covers. Needs
 GATEKEEPER_BIN and Unbound.
 """
 
+from contextlib import contextmanager
 import json
 import os
 import platform
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -66,6 +68,31 @@ def service_config(lab):
     }
 
 
+@contextmanager
+def serve(binary, config):
+    log = Path(config).with_suffix(".stdout")
+    with log.open("wb") as output:
+        process = subprocess.Popen([binary, "serve", "--config", config], stdout=output)
+    try:
+        # The lab's initial RPZ already gives the expected answers. Wait for
+        # the CLI to finish recovery and its first sample before probing DNS.
+        deadline = time.monotonic() + 60
+        while b"service running" not in log.read_bytes():
+            if process.poll() is not None:
+                raise RuntimeError(f"Service exited with {process.returncode}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Service did not announce readiness")
+            time.sleep(0.2)
+        yield process
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 class GatekeeperServerTests(unittest.TestCase):
     def setUp(self):
         if not BIN:
@@ -79,6 +106,56 @@ class GatekeeperServerTests(unittest.TestCase):
         except dnswire.ProbeError:
             return "no answer"
         return answer.rcode
+
+    def test_last_good_peer_survives_rejection_and_cold_restart_then_can_be_withdrawn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = run.Lab(run.parse_args(["local", "--sbindir", SBIN, "--workdir", os.path.join(tmp, "lab")]))
+            try:
+                lab.write_files()
+                lab.start_upstream()
+                lab.start_resolver()
+                settings = service_config(lab)
+                audit = Path(lab.workdir) / "audit.jsonl"
+                settings["auditPath"] = str(audit)
+                config = write_json(lab.path("service.gk.json"), settings)
+                write_json(settings["policySourcePath"], FIRST_POLICY)
+                peers = settings["peersSourcePath"]
+                rule = {"version": 1, "rules": [{"domain": "otherexample.test", "action": "block"}]}
+                write_json(peers, [{"address": lab.host, "policy": rule}])
+
+                def check(block):
+                    report = run.perform_probe(lab.host, lab.port, source=lab.host, peer_block=block)
+                    self.assertTrue(report.passed, report.failed())
+
+                def wait_for_event(name):
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        if name in audit.read_text(encoding="utf-8"):
+                            return
+                        time.sleep(0.2)
+                    self.fail(f"Missing audit event {name}")
+
+                with serve(BIN, config):
+                    check("otherexample.test")
+                    os.replace(write_json(peers + ".next", [{"address": lab.host, "policy": "invalid"}]), peers)
+                    wait_for_event("peers.rejected")
+                    check("otherexample.test")
+                lab.stop(lab.resolver_conf, lab.control_ok)
+                # Restore the fixture zones so only database recovery can restore the peer block.
+                lab.write_files()
+                lab.start_resolver()
+                check("example.test")
+                with serve(BIN, config):
+                    check("otherexample.test")
+                    os.replace(write_json(peers + ".next", []), peers)
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        if run.perform_probe(lab.host, lab.port, source=lab.host, peer_block="example.test").passed:
+                            break
+                        time.sleep(0.2)
+                    check("example.test")
+            finally:
+                lab.stop_all()
 
     def test_the_service_applies_a_changed_policy_and_keeps_counting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,10 +318,8 @@ class GatekeeperServerTests(unittest.TestCase):
                 config = write_json(os.path.join(lab.workdir, "service.gk.json"), service_config(lab))
                 service_log = os.path.join(lab.workdir, "service.log")
                 service_out = os.path.join(lab.workdir, "service.out")
-                service = subprocess.Popen(
-                    [BIN, "serve", "--config", config],
-                    stdout=open(service_out, "w"), stderr=open(service_log, "w"),
-                )
+                with open(service_out, "w") as output, open(service_log, "w") as errors:
+                    service = subprocess.Popen([BIN, "serve", "--config", config], stdout=output, stderr=errors)
                 try:
                     # The lab's own zones block example.test before the service
                     # runs, so an answer proves nothing about the tags. The
@@ -304,6 +379,10 @@ class GatekeeperServerTests(unittest.TestCase):
                     # and resolves freely, the pilot's fail-open rule.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "otherexample.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
+                    # Run the same source-bound A and AAAA checks used by the pilot.
+                    for address, blocked in ((PEER_ADDRESSES[0], "example.test"), (lab.host, "none")):
+                        report = run.perform_probe(lab.host, lab.port, source=address, peer_block=blocked)
+                        self.assertTrue(report.passed, report.failed())
                     # Withdraw one peer while the service is running. Its zones
                     # must disappear, including the block seen by that peer.
                     replace_peers(peers[1:], PEER_ADDRESSES[0], "example.test", "NOERROR")

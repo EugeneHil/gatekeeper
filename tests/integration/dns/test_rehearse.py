@@ -56,7 +56,7 @@ class CounterTests(unittest.TestCase):
 
 class StartupTests(unittest.TestCase):
     def test_a_process_that_exits_before_readiness_cannot_pass(self):
-        with tempfile.TemporaryDirectory() as tmp, patch("rehearse.subprocess.Popen") as popen:
+        with tempfile.TemporaryDirectory() as tmp, patch("test_gatekeeper_server.subprocess.Popen") as popen:
             popen.return_value.poll.return_value = 1
             with self.assertRaisesRegex(RuntimeError, "exited"):
                 with serve(Path(tmp) / "gatekeeper.exe", Path(tmp) / "config.json"):

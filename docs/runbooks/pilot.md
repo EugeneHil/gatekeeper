@@ -63,6 +63,21 @@ for the lab and keep Bridger acceptance open on both devices.
 
 For the one opt-in client, run the lab probe set above, then:
 
+- Check the server-side peer binding against the assigned tunnel /32. Use
+  the [per-peer probe](../../tests/integration/dns/README.md#per-peer-policy-probes)
+  from the enrolled client. For a withdrawn mapping, verify that the old
+  policy disappears. With another peer still enrolled the old address is
+  untagged. After the last withdrawal the global policy returns.
+- In the isolated tunnel lab, confirm that a source outside the peer's
+  allowed range is rejected by WireGuard before reaching the resolver.
+  Record the rejection and the successful control probe from the assigned
+  address. A DNS response for an untagged address alone cannot establish
+  WireGuard source ownership.
+- Repeat the source-bound probes after reconnect, sleep and wake, and the
+  Wi-Fi to cellular transition. Compare the selected resolver and tunnel
+  route with the connected baseline. After restoring the original profile,
+  repeat the disconnected checks above.
+
 - allowed name resolves over UDP and TCP, blocked name and children answer
   NXDOMAIN and never reach the upstream (upstream log or counters),
 - a cached allowed name is blocked immediately after a policy change,

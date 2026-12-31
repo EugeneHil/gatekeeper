@@ -43,6 +43,37 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(run.describe("no answer: Connection refused"), "no answer: Connection refused")
 
 
+class PeerProbeTests(unittest.TestCase):
+    def test_cli_selects_the_untagged_profile_and_propagates_a_failed_probe(self):
+        args = ["probe", "--target", "127.0.0.1:53", "--source", "127.0.0.2", "--peer-block", "none"]
+        with mock.patch("run.perform_probe", return_value=run.Report([])) as probe, mock.patch("run.print_report"):
+            self.assertEqual(run.main(args), 1)
+            probe.assert_called_once_with("127.0.0.1", 53, False, 3.0, "127.0.0.2", "none")
+
+    def test_requires_an_explicit_source_and_excludes_silence_mode(self):
+        args = ["probe", "--target", "127.0.0.1:53", "--peer-block", "example.test"]
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            run.parse_args(args)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            run.parse_args(args + ["--source", "127.0.0.2", "--expect-silence"])
+
+    def test_a_wrong_address_on_tcp_aaaa_fails_the_whole_probe(self):
+        def answer(host, port, name, qtype, tcp, timeout, source):
+            self.assertEqual(source, "127.0.0.2")
+            if name == "example.test":
+                return mock.Mock(spec=dnswire.Response, rcode="NXDOMAIN", answers=[], authority=[])
+            address = {"A": "198.51.100.30", "AAAA": "2001:db8:1::30"}[qtype]
+            if tcp and qtype == "AAAA":
+                address = "2001:db8::99"
+            return mock.Mock(spec=dnswire.Response, rcode="NOERROR", qtype=qtype, answers=[], authority=[],
+                             addresses=mock.Mock(return_value=[address]))
+
+        with mock.patch("dnswire.query", side_effect=answer) as query:
+            report = run.perform_probe("127.0.0.1", 53, source="127.0.0.2", peer_block="example.test")
+        self.assertEqual(query.call_count, 8)
+        self.assertFalse(report.passed)
+
+
 class OutsideProbeTests(unittest.TestCase):
     def test_partial_tcp_reply_is_not_silence(self):
         sock = mock.MagicMock()

@@ -1,20 +1,19 @@
 """Exercise two Windows release packages on an isolated loopback lab."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
-import subprocess
 import tempfile
 import time
 import zipfile
 
 import run
-from test_gatekeeper_server import FIRST_POLICY, WIDER_POLICY, service_config, write_json
+from test_gatekeeper_server import FIRST_POLICY, WIDER_POLICY, serve, service_config, write_json
 
 
 def unpack(archive, target):
@@ -29,31 +28,6 @@ def unpack(archive, target):
         if package.namelist().count(member) != 1:
             raise ValueError(f"Expected one {member}")
         target.write_bytes(package.read(member))
-
-
-@contextmanager
-def serve(binary, config):
-    log = binary.with_suffix(".stdout")
-    with log.open("wb") as output:
-        process = subprocess.Popen([binary, "serve", "--config", config], stdout=output)
-    try:
-        # The lab's initial RPZ already gives the expected answers. Wait for
-        # the CLI to finish recovery and its first sample before probing DNS.
-        deadline = time.monotonic() + 60
-        while b"service running" not in log.read_bytes():
-            if process.poll() is not None:
-                raise RuntimeError(f"Service exited with {process.returncode}")
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Service did not announce readiness")
-            time.sleep(0.2)
-        yield process
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
 
 
 def verify(process, lab, later):

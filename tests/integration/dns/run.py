@@ -105,6 +105,10 @@ FORWARDED = (
     ("otherexample.test", "A", ("NOERROR", "198.51.100.30")),
     ("otherexample.test", "AAAA", ("NOERROR", "2001:db8:1::30")),
 )
+PEER_RECORDS = FORWARDED + (
+    ("example.test", "A", ("NOERROR", "192.0.2.10")),
+    ("example.test", "AAAA", ("NOERROR", "2001:db8::10")),
+)
 BLOCKED = (
     ("example.test", "A", "NXDOMAIN"),
     ("example.test", "AAAA", "NXDOMAIN"),
@@ -1026,12 +1030,17 @@ def shut_down(lab, report):
         report.check("Lab stops both daemons", "both stopped", str(error), False)
 
 
-def perform_probe(host, port, silence=False, timeout=3.0, source=None):
+def perform_probe(host, port, silence=False, timeout=3.0, source=None, peer_block=None):
     target = Target(host, port, timeout, source)
     report = Report([])
     if silence:
         observed, ok = target.batch((("otherexample.test", "A", tcp, SILENT) for tcp in (False, True)))
         report.check("Target answers nothing", "no answer over UDP and TCP", observed, ok)
+    elif peer_block is not None:
+        for name, qtype, allowed in PEER_RECORDS:
+            expected = "NXDOMAIN" if name == peer_block else allowed
+            observed, ok = target.batch((name, qtype, tcp, expected) for tcp in (False, True))
+            report.check(f"{name} {qtype} over UDP and TCP", str(expected), observed, ok)
     else:
         stateless_checks(target, report)
     return report
@@ -1075,7 +1084,8 @@ def serve_command(options):
 
 def probe_command(options):
     host, _, port = options.target.rpartition(":")
-    report = perform_probe(host.strip("[]"), int(port), options.expect_silence, options.timeout, options.source)
+    report = perform_probe(host.strip("[]"), int(port), options.expect_silence, options.timeout,
+                           options.source, options.peer_block)
     print_report(report)
     return 0 if report.passed else 1
 
@@ -1099,9 +1109,14 @@ def parse_args(argv):
     probe = commands.add_parser("probe")
     probe.add_argument("--target", required=True, help="HOST:PORT of a served resolver")
     probe.add_argument("--source", help="local address to bind for both UDP and TCP")
-    probe.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")
+    modes = probe.add_mutually_exclusive_group()
+    modes.add_argument("--expect-silence", action="store_true", help="pass only when the target answers nothing over UDP and TCP")
+    modes.add_argument("--peer-block", choices=("example.test", "otherexample.test", "none"),
+                       help="probe the controlled peer policy or an untagged source; requires --source")
     probe.add_argument("--timeout", type=float, default=3.0, help="seconds a probe waits for one answer (default: 3)")
     options = parser.parse_args(argv)
+    if options.mode == "probe" and options.peer_block and not options.source:
+        probe.error("--peer-block requires --source")
     if options.mode == "serve" or (options.mode == "local" and any(
             port is not None for port in (options.port, options.upstream_port, options.control_port))):
         if options.port is None:

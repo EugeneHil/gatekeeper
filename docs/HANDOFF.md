@@ -98,6 +98,12 @@ Panel verification before #16 and #24 (macOS, 2026-12-29): line coverage **82.64
 
 Panel verification after #16 and #24 (macOS, 2026-12-30, develop 935f4c9): line coverage **83.64 %** (gate 80 %), `sanitize` **201/201**, `thread-sanitize` **402/402** - green on two consecutive full-suite runs; the first TSan run after the build had nine panel socket failures that never reproduced, the same shape the #13 closing numbers recorded.
 
+The [per-peer probe](../tests/integration/dns/README.md#per-peer-policy-probes)
+checks synthetic A and AAAA answers over both transports from the specified
+source. The service lab rejects an invalid peer update, resets the resolver
+zones, recovers the last good peer policy from SQLite and withdraws it.
+WireGuard source validation and client transitions remain pilot checks.
+
 ## GK-5 readiness
 
 The Windows loopback upgrade from v0.1.0 and rollback are recorded in the release runbook. Recovery now preserves the active version when the policy source is unchanged.
