@@ -57,3 +57,15 @@ for [the pilot runbook](pilot.md).
    push or pull requests. The host-side steps stay manual until the ADR 0001
    host rows are verified and the owner decides how credentials reach the
    host; the staging job in the draft prints that checklist.
+
+## Windows loopback rehearsal from v0.1.0
+
+The tagged v0.1.0 executable created a schema 1 database. Its Windows sampler
+recorded no rows, so the rehearsal seeded one current-day row with 11 allows,
+7 denies and 2 errors. The 0.2.0 build migrated to schema 3, preserved the
+active policy and increased the counters. SQLite integrity and foreign key
+checks passed. A policy edit blocked later.test. Restoring the stopped
+service's executable, database and policy source restored the original DNS
+answers. The backup matched before restart. The old binary created a second
+version of the same policy on its first poll. Its retention test also failed
+because it uses fixed December dates against the current clock.

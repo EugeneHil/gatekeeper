@@ -89,6 +89,9 @@ std::shared_ptr<const Policy> GatekeeperServer::recover_policy(std::string& erro
     std::string parse_error;
     auto policy = parse_policy(persisted.json, parse_error);
     if (policy != nullptr) {
+      // Compare the first poll against the recovered policy, even when the
+      // source was unavailable during startup.
+      source_text = persisted.json;
       return policy;
     }
     // A corrupted row falls back to the source; the error says what was lost.

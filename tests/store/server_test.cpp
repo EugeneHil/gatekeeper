@@ -203,6 +203,9 @@ TEST_F(GatekeeperServerTest, StartRecoversTheLastGoodPolicyAfterACrash) {
   std::string db_error;
   auto db = database(db_error);
   EXPECT_EQ(db->latest_policy(db_error).version, 1);  // no new version on boot
+  ASSERT_TRUE(server->poll(error)) << error;
+  EXPECT_EQ(db->latest_policy(db_error).version, 1);
+  EXPECT_EQ(db->policies(db_error).size(), 1U);
 
   ASSERT_TRUE(server->shutdown(error));
 }
