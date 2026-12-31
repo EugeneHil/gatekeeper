@@ -599,11 +599,21 @@ bool PanelServer::bind_listener(std::string& error) {
     close_fd(fd);
     return false;
   }
+#ifdef _WIN32
+  int address_size = sizeof(bind_address);
+#else
+  socklen_t address_size = sizeof(bind_address);
+#endif
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&bind_address), &address_size) != 0) {
+    error = "the panel could not inspect its bound address (" + errno_message() + ")";
+    close_fd(fd);
+    return false;
+  }
   set_non_blocking(fd);
   listener_ = static_cast<std::intptr_t>(fd);
   {
     const std::scoped_lock guard(state_mutex_);
-    bound_ = options_.bind_address + ":" + std::to_string(options_.port);
+    bound_ = options_.bind_address + ":" + std::to_string(ntohs(bind_address.sin_port));
   }
   error.clear();
   return true;

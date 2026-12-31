@@ -61,6 +61,10 @@ GK-4 per-peer policies, 2026-12-27: the resolver is the enforcement point ([ADR 
 
 ### Panel routes and contracts
 
+Panel server tests bind loopback on an OS-assigned port and connect to the
+address reported by the listener. The service still requires a positive
+configured port and defaults to 9444.
+
 All routes speak the panel's bounded HTTP/1.1 subset over HTTPS; `Connection: close` on every answer, query strings and fragments refused as 400, bodies over the bound as 413. The session cookie is `gk_session` (HttpOnly, SameSite=Strict, Secure, 30 min); every state-changing POST needs the session **and** the per-session `csrf` form field.
 
 | Route | Methods | Before the session | Contract |
