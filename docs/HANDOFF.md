@@ -29,7 +29,7 @@ Check for an existing GK-2 branch or PR before creating one. Use the repository 
 | WireGuard | wg-server, 192.168.137.1/24, active IPv4 NAT for 192.168.137.0/24, IPv4 forwarding enabled, IPv6 forwarding disabled |
 | Peer | One observed server-side allowed address 192.168.137.2/32. Device identity and client routes remain unverified. |
 | DNS | Bind 192.168.137.1 on UDP and TCP 53. Both observed free. Host upstream candidates 8.8.8.8, 8.8.4.4 and 1.1.1.1. Avoid forwarding back to Gatekeeper. |
-| Admin | HTTPS on 192.168.137.1 TCP 9444. Exclusive bind succeeded on 2026-12-11 and was released. TCP 9443 is occupied. |
+| Admin | HTTPS on 192.168.137.1 TCP 9445. Set panel.port explicitly. On 2026-12-31 the exclusive bind succeeded and was released. Herald listens on TCP 9444 and Python owns TCP 9443. |
 | Guardian | Existing process listens on 0.0.0.0 TCP 8443. Preserve its firewall rules and verify health before and after the pilot. |
 
 No Gatekeeper service, listener, firewall rule or client change has been deployed. Recheck all bindings before installation. If the VPN interface is absent, wait or fail closed for the listener. Never fall back to wildcard binding. Restrict inbound DNS to enrolled VPN peers and HTTPS to authorized admin peers on wg-server. Verify denial from outside the VPN. Keep host DNS, NAT, Guardian and other peers unchanged during the pilot.

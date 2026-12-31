@@ -90,6 +90,10 @@ before any adoption, per AGENTS.md.
 - The unverified host rows of ADR 0001 (who owns 9443) remain the blocker for
   any 9444 work on the pilot host.
 
+## Pilot port update
+
+ADR 0001 assigns TCP 9445 to the pilot because Herald occupies TCP 9444. Set panel.port explicitly for this deployment. The service default remains 9444.
+
 ## Consequences
 
 - OpenSSL becomes the first gatekeeper dependency in the vcpkg manifest; ADR
