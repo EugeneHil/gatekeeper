@@ -7,7 +7,20 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from rehearse import active_version, counter_snapshot, require_restored, saved_counters, serve, unpack, wait_for_growth
+from rehearse import active_version, counter_snapshot, require_restored, resolver_health, saved_counters, serve, unpack, wait_for_growth
+
+
+class HealthTests(unittest.TestCase):
+    def test_status_must_follow_resolver_availability(self):
+        with patch("rehearse.subprocess.run") as command:
+            command.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "status"):
+                resolver_health("gatekeeper.exe", "resolver.json", running=True)
+            resolver_health("gatekeeper.exe", "resolver.json", running=False)
+            command.return_value.returncode = 0
+            with self.assertRaisesRegex(RuntimeError, "status"):
+                resolver_health("gatekeeper.exe", "resolver.json", running=False)
+            resolver_health("gatekeeper.exe", "resolver.json", running=True)
 
 
 class CounterTests(unittest.TestCase):

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -28,6 +29,14 @@ def unpack(archive, target):
         if package.namelist().count(member) != 1:
             raise ValueError(f"Expected one {member}")
         target.write_bytes(package.read(member))
+
+
+def resolver_health(binary, config, running):
+    status = subprocess.run([binary, "resolver", "status", "--config", config],
+                            capture_output=True, timeout=30)
+    if status.returncode != (0 if running else 1):
+        raise RuntimeError(f"Unexpected resolver status {status.returncode}, expected running={running}")
+    print(f"Resolver status: {'running' if running else 'stopped'}")
 
 
 def verify(process, lab, later):
@@ -122,12 +131,14 @@ def rehearse(previous, candidate, root):
         lab.start_upstream()
         lab.start_resolver()
         settings = service_config(lab)
+        resolver = write_json(root / "resolver.json", settings["resolver"])
         config = write_json(root / "service.json", settings)
         policy = Path(settings["policySourcePath"])
         database = Path(settings["databasePath"])
         write_json(policy, FIRST_POLICY)
         allowed = ("NOERROR", "192.0.2.40")
         with serve(binary, config) as process:
+            resolver_health(binary, resolver, running=True)
             verify(process, lab, allowed)
             time.sleep(settings["pollSeconds"] * 2)
         version = active_version(database, 1)
@@ -139,6 +150,7 @@ def rehearse(previous, candidate, root):
             shutil.copyfile(path, backup / path.name)
         shutil.copyfile(upgrade, binary)
         with serve(binary, config) as process:
+            resolver_health(binary, resolver, running=True)
             if active_version(database, 3) != version:
                 raise RuntimeError("Upgrade changed the active policy version")
             migrated = counter_snapshot(database)
@@ -152,6 +164,7 @@ def rehearse(previous, candidate, root):
             write_json(policy, WIDER_POLICY)
             verify(process, lab, "NXDOMAIN")
         lab.stop(lab.resolver_conf, lab.control_ok)
+        resolver_health(binary, resolver, running=False)
         for suffix in ("-wal", "-shm", "-journal"):
             Path(str(database) + suffix).unlink(missing_ok=True)
         for path in files:
@@ -162,6 +175,7 @@ def rehearse(previous, candidate, root):
         lab.write_files()
         lab.start_resolver()
         with serve(binary, config) as process:
+            resolver_health(binary, resolver, running=True)
             require_restored(saved, counter_snapshot(database))
             print(f"Restored counters: {saved}")
             verify(process, lab, allowed)
