@@ -61,6 +61,8 @@ GK-4 per-peer policies, 2026-12-27: the resolver is the enforcement point ([ADR 
 
 The counter lab waits for the CLI to report service startup after its first statistics sample. DNS readiness can precede that sample.
 
+The service lab now checks global policy restoration after the last peer leaves and re-enrolment of the same address with a different policy.
+
 ### Panel routes and contracts
 
 Panel server tests bind loopback on an OS-assigned port and connect to the
