@@ -77,11 +77,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = $env:RELEASE_TAG
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item build/windows-release/gatekeeper.exe "dist/gatekeeper-$tag-windows-amd64.exe"
-          Copy-Item config.example.json "dist/config.example.json"
-          Copy-Item docs/runbooks/pilot.md "dist/PILOT.md"
-          Copy-Item docs/runbooks/release.md "dist/RELEASE.md"
+          New-Item -ItemType Directory -Path staging, dist | Out-Null
+          Copy-Item build/windows-release/gatekeeper.exe "staging/gatekeeper-$tag-windows-amd64.exe"
+          Copy-Item config.example.json "staging/config.example.json"
+          Copy-Item docs/runbooks/pilot.md "staging/PILOT.md"
+          Copy-Item docs/runbooks/release.md "staging/RELEASE.md"
+          Compress-Archive -Path "staging/*" -DestinationPath "dist/gatekeeper-$tag-windows-amd64.zip"
       - name: Hash the artifact
         shell: pwsh
         env:
@@ -89,8 +90,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = $env:RELEASE_TAG
-          $hash = (Get-FileHash "dist/gatekeeper-$tag-windows-amd64.exe" -Algorithm SHA256).Hash
-          "$hash  gatekeeper-$tag-windows-amd64.exe" | Out-File "dist/SHA256SUMS" -Encoding ascii
+          $archive = "gatekeeper-$tag-windows-amd64.zip"
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash
+          "$hash  $archive" | Out-File "dist/SHA256SUMS" -Encoding ascii
           Get-Content "dist/SHA256SUMS"
       - uses: actions/upload-artifact@v4
         with:
