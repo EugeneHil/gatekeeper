@@ -257,6 +257,12 @@ class GatekeeperActivationTests(unittest.TestCase):
                     (("later.test", "A", False, ("NOERROR", "192.0.2.40")),)
                 )
                 self.assertTrue(ok, observed)
+                retry = self.activate(lab, WIDER_POLICY)
+                self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                observed, ok = run.Target(lab.host, lab.port).batch(
+                    (("later.test", "A", False, "NXDOMAIN"),) + tuple(EXPECTED_BEHAVIOUR)
+                )
+                self.assertTrue(ok, observed)
             finally:
                 lab.stop_all()
                 lab.remove_workdir()
