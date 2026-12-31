@@ -11,6 +11,7 @@ Probes for the DNS design in [ADR 0001](../../../docs/adr/0001-dns-topology.md) 
 | `winhost.py` | Read-only PowerShell queries for a Windows host. Used for the socket listing and by the baseline collector. |
 | `host_baseline.py` | Records the host rows ADR 0001 marks unverified. Reads only. |
 | `run_tests.py` | Runs the tests and fails when one was skipped without naming a platform. |
+| `rehearse.py` | Windows CI builds v0.1.0 and the candidate in Release mode, verifies both packages, then checks DNS, SQLite migration, counter growth and rollback. See the [release checklist](../../../docs/runbooks/release.md). |
 | `test_gatekeeper.py` | Drives the `gatekeeper` CLI end to end: rendered policy files through `unbound-checkconf`, rename, reload, behaviour probe, rollback and recovery of a dead resolver. Needs `GATEKEEPER_BIN`. |
 | `test_gatekeeper_server.py` | Runs `gatekeeper serve` against the real resolver: a changed policy applies without a restart, and the resolver keeps serving after the service stops. Needs `GATEKEEPER_BIN`. |
 | `unbound.conf.in` | Resolver under test, written from ADR 0002. Rendered with the lab addresses. |
