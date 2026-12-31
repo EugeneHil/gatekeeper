@@ -59,6 +59,8 @@ GK-4 store and lifecycle, 2026-12-12: SQLite ([ADR 0005](adr/0005-sqlite-persist
 
 GK-4 per-peer policies, 2026-12-27: the resolver is the enforcement point ([ADR 0007](adr/0007-web-panel-and-peer-policies.md), point 5). The service reads an optional `peersSourcePath` (a JSON array of `{"address", "policy"}` objects, `policy` being a policy document or `"active"` for the resolver's own policy) and activates every peer's RPZ pair through the same validated path as the resolver's own pair: render, `unbound-checkconf` under the exit-0-and-no-reports rule, rename, reload, confirm, roll back. The template needs two placeholders, `{{peer_access}}` in its server section and `{{peer_views}}` after it; the second placeholder retains its historical name and now holds server-level tagged RPZ sections. ADR 0008 assigns each enrolled address a unique tag via access-control-tag. Both zones carry that tag. The global pair stays empty during per-peer operation. Unknown addresses resolve freely. Removing a peer removes its mapping and both zones. Removing the last peer restores global policy. The loopback lab verifies distinct policies, unknown addresses and live withdrawal. The tag matrix also covers an untagged base zone. The panel manages the peers source through `/peers`, `/peers/enroll` and `/peers/withdraw` on the same validated path (see the route table below). Still open for the pilot: the WireGuard side of the isolation tests (expired mappings, forged source addresses) and a per-peer probe from the peer itself.
 
+The counter lab waits for the CLI to report service startup after its first statistics sample. DNS readiness can precede that sample.
+
 ### Panel routes and contracts
 
 Panel server tests bind loopback on an OS-assigned port and connect to the
