@@ -61,4 +61,5 @@ The counter lab waits for the service startup message before sending its measure
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.
+  The manual workflow now hashes the complete Windows ZIP. Host staging and rollback remain open.
 - [ ] Use a develop to main release PR and a vX.Y.Z tag. Limit deployment credentials to the release environment. Verify the target host key and keep prior artifacts and policy versions for recovery.
