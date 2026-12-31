@@ -89,7 +89,7 @@ WireGuard source ownership and rejection separately on the pilot network.
 python tests/integration/dns/host_baseline.py > baseline.md
 ```
 
-Before the lab session, this records what ADR 0001 marks unverified about the Windows host: the operating system, the WireGuard service and processes, the tunnel adapter and its addresses, forwarding, NAT, who listens on TCP 53, 8443, 9443 and 9444 and on UDP 53, and the host's own resolvers. Each query is one PowerShell pipeline of `Get-*` cmdlets. It reads no command line, no WireGuard profile and no key, and it binds no port: the exclusive bind is repeated before installation. The exit code is 1 when a query did not run. The report holds internal addresses, so it stays outside Git.
+Before the lab session, this records what ADR 0001 marks unverified about the Windows host: the operating system, the WireGuard service and processes, the tunnel adapter and its addresses, forwarding, NAT, who listens on TCP 53, 8443, 9443, 9444 and 9445 and on UDP 53, and the host's own resolvers. Each query is one PowerShell pipeline of `Get-*` cmdlets. It reads no command line, no WireGuard profile and no key, and it binds no port: the exclusive bind is repeated before installation. The exit code is 1 when a query did not run. The report holds internal addresses, so it stays outside Git.
 
 On Windows, the optional `--check-bind` flag requires a successful baseline
 and the approved address on wg-server. It briefly binds each pilot socket

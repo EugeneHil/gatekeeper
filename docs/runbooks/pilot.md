@@ -14,7 +14,7 @@ values (addresses, ports, keys) stay outside Git, and the Guardian service on
 
 1. Read the baseline: `python tests/integration/dns/host_baseline.py > baseline.md`
    (output stays outside Git). Confirm every row ADR 0001 marks unverified.
-2. With the pilot listeners stopped, run `python tests/integration/dns/host_baseline.py --check-bind > bindings.md` outside Git. Require exit 0 and three successful exclusive binds on wg-server (UDP 53, TCP 53 and TCP 9444). Each socket is released immediately.
+2. With the pilot listeners stopped, run `python tests/integration/dns/host_baseline.py --check-bind > bindings.md` outside Git. Require exit 0 and three successful exclusive binds on wg-server (UDP 53, TCP 53 and TCP 9445). Each socket is released immediately.
 3. Verify the Unbound installer before installing it:
    `Get-AuthenticodeSignature unbound_setup_1.26.3.exe` reports `NotSigned`;
    compare the SHA-256 against the file NLnetLabs publishes beside it, or
@@ -28,7 +28,7 @@ values (addresses, ports, keys) stay outside Git, and the Guardian service on
 1. Install Unbound from the verified installer; keep the default service name.
 2. Copy Gatekeeper's state directory (service config from
    `config.example.json`, resolver template, empty database) onto the host;
-   secrets stay out of Git. Restrict the state directory to the service
+   set panel.port to 9445 explicitly. Keep secrets out of Git. Restrict the state directory to the service
    account: the database, the audit trail and the zone files live there, and
    the activation replaces files inside it by name.
 3. `gatekeeper serve --config service.json` first as a console process. Do not
@@ -108,7 +108,7 @@ Rehearse this before the first client, not during an incident:
    the next start re-renders the last good policy from the database.
 
 Uninstall: stop the service, remove the state directory, remove the Unbound
-service, re-run the exclusive-bind check to confirm 53/9444 are free again.
+service, re-run the exclusive-bind check to confirm 53/9445 are free again.
 
 ## 5. Limits observed so far
 

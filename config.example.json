@@ -8,7 +8,7 @@
   "auditPath": "path/to/state/audit.jsonl",
   "panel": {
     "bind": "192.168.137.1",
-    "port": 9444,
+    "port": 9445,
     "stateDir": "path/to/state/panel"
   },
   "resolver": {

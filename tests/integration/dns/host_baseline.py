@@ -17,12 +17,12 @@ import time
 
 import winhost
 
-# The pilot values from the handoff. Gatekeeper needs 53 and 9444, Guardian listens on 8443,
+# The pilot values from the handoff. Gatekeeper needs 53 and 9445, Guardian listens on 8443,
 # and 9443 was observed occupied.
 TUNNEL_NETWORK = "192.168.137.0/24"
 TUNNEL_ADDRESS = "192.168.137.1"
-PILOT_BINDINGS = (("UDP", 53), ("TCP", 53), ("TCP", 9444))
-TCP_PORTS = "53, 8443, 9443, 9444"
+PILOT_BINDINGS = (("UDP", 53), ("TCP", 53), ("TCP", 9445))
+TCP_PORTS = "53, 8443, 9443, 9444, 9445"
 DNS_PORT = "53"
 
 QUERIES = (
@@ -77,7 +77,7 @@ NAMES = {"AddressFamily": {2: "IPv4", 23: "IPv6"}, "Forwarding": {0: "Disabled",
 
 READING = """## Reading the listeners
 
-ADR 0001 expects nothing on UDP 53, TCP 53 and TCP 9444 at the tunnel address, and records Guardian Server on TCP 8443 and TCP 9443 as occupied. "Nothing was listed" means free at the moment of the run. The exclusive bind is repeated before installation.
+ADR 0001 expects nothing on UDP 53, TCP 53 and TCP 9445 at the tunnel address, and records Guardian on TCP 8443, Python on TCP 9443 and Herald on TCP 9444. "Nothing was listed" means free at the moment of the run. The exclusive bind is repeated before installation.
 """
 
 

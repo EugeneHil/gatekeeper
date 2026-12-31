@@ -12,6 +12,13 @@ from unittest.mock import patch
 import host_baseline
 from test_winhost import Answer, powershell_on_path
 
+
+class PilotBindingsTests(unittest.TestCase):
+    def test_pilot_checks_dns_and_the_panel_without_binding_herald(self):
+        self.assertEqual(host_baseline.PILOT_BINDINGS, (("UDP", 53), ("TCP", 53), ("TCP", 9445)))
+        self.assertIn("9445", host_baseline.TCP_PORTS.split(", "))
+
+
 # Rows as Windows PowerShell prints them with -EnumsAsStrings. Synthetic values only.
 ANSWERS = [
     Answer("Win32_OperatingSystem", out='[{"Caption":"Microsoft Windows Server 2022 Standard","Version":"10.0.20348","BuildNumber":"20348","OSArchitecture":"64-bit"}]'),

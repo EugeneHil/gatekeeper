@@ -31,7 +31,7 @@ document.
 | Peer addressing | One observed server-side allowed address, 192.168.137.2/32 | Observed. Device identity unverified. |
 | Client routes | Unknown | Unverified. Confirm that Bridger routes 192.168.137.1 through the tunnel. |
 | DNS listener | 192.168.137.1 on UDP and TCP 53 | Approved. Both observed free. |
-| Admin listener | HTTPS on 192.168.137.1 TCP 9444 | Approved. Exclusive bind succeeded and was released. |
+| Admin listener | HTTPS on 192.168.137.1 TCP 9445 | Approved. Herald occupies TCP 9444 on all IPv4 interfaces. The exclusive bind on TCP 9445 succeeded and was released. |
 | Occupied port | TCP 9443 | Observed occupied. Owner unverified. |
 | Guardian | 0.0.0.0 TCP 8443 | Observed. Preserve its firewall rules. |
 | Upstream candidates | 8.8.8.8, 8.8.4.4, 1.1.1.1 | Approved as candidates. The lab measures and chooses. |
@@ -47,8 +47,8 @@ Enrolled peer, 192.168.137.2 in the observed setup
    v
 One upstream candidate over the host uplink
 
-Authorized admin peer  -->  HTTPS 192.168.137.1 TCP 9444  -->  GatekeeperServer
-Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
+Authorized admin peer  -->  HTTPS 192.168.137.1 TCP 9445  -->  GatekeeperServer
+Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9445
 ```
 
 - Gatekeeper owns DNS only on 192.168.137.1, UDP and TCP 53, on wg-server.
@@ -57,7 +57,7 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
   opt-in profile starts the pilot.
 - Inbound DNS is restricted to the VPN range, 192.168.137.0/24. Until
   per-peer policies exist, Gatekeeper cannot tell an enrolled peer from
-  another peer in that range. HTTPS on TCP 9444 is restricted to
+  another peer in that range. HTTPS on TCP 9445 is restricted to
   authorized admin peers. Both must reject outside the VPN.
 - Upstream forwarding never targets Gatekeeper itself, which would loop.
 - If the VPN interface is absent, the listener waits or fails closed.
@@ -82,7 +82,7 @@ Outside the VPN, 203.0.113.10  -->  no answer on ports 53 and 9444
 | Existing resolver on the host and the owner of TCP 9443 | List listeners and services on the host |
 | Device behind 192.168.137.2 and the routes Bridger installs | Inspect the opt-in Mac and iPhone |
 | Client IPv6 path that could bypass the tunnel | Observe DNS traffic on both clients |
-| Ports 53 and 9444 still free on 192.168.137.1 | Repeat the exclusive bind before installation |
+| Ports 53 and 9445 still free on 192.168.137.1 | Repeat the exclusive bind before installation |
 
 The three host rows have a collector: `python tests/integration/dns/host_baseline.py`
 prints them in one run of read-only PowerShell queries, and nothing on the host changes.
@@ -115,7 +115,7 @@ inspection and file scanning need separate designs.
 
 ## Consequences
 
-- Ports 53 and 9444 on 192.168.137.1 are reserved for Gatekeeper.
+- Ports 53 and 9445 on 192.168.137.1 are reserved for Gatekeeper.
 - Bindings were observed once. The pilot cannot start until the unverified
   items are confirmed.
 - The lab must prove rejection from outside the VPN on UDP and TCP before any
