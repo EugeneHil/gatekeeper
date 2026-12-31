@@ -60,6 +60,8 @@ The counter lab waits for the service startup message before sending its measure
 
 Panel tests use an OS-assigned loopback port to avoid collisions with a running service.
 
+The service lab now checks global policy restoration after the last peer leaves and re-enrolment of the same address with a different policy.
+
 ## GK-5 · Release safely
 
 - [ ] Adapt Guardian Server packaging to the confirmed host in .github/workflows/deploy.yml. Build and test a versioned artifact, verify integrity, and rehearse upgrade, health check and rollback in staging.
