@@ -43,6 +43,25 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(run.describe("no answer: Connection refused"), "no answer: Connection refused")
 
 
+class OutageTests(unittest.TestCase):
+    def test_slow_upstream_failure_must_still_return_servfail(self):
+        lab = mock.Mock()
+        lab.batch.return_value = ("NXDOMAIN", True)
+
+        def answer(name, timeout=None):
+            if lab.start_upstream.called:
+                return dnswire.Response(header(0x8180, answers=1) + QUESTION +
+                                        record(1, 60, bytes([192, 0, 2, 50])))
+            if timeout < 18:
+                return "no answer: timed out"
+            return dnswire.Response(header(0x8182) + QUESTION)
+
+        lab.ask.side_effect = answer
+        report = run.Report([])
+        run.outage(lab, report)
+        self.assertTrue(report.checks[0].ok, report.checks[0].observed)
+
+
 class TidyTests(unittest.TestCase):
     def test_drops_timestamps_process_tags_and_the_work_directory(self):
         text = "[1797014077] unbound-checkconf[26506:0] error: parse error /tmp/lab/policy/blocks.rpz.tmp 12:10: Syntax error"

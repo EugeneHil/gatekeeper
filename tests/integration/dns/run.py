@@ -893,7 +893,8 @@ def policy_scenario(lab, report):
 def outage(lab, report):
     lab.stop(lab.upstream_conf, lab.upstream_ok)
     started = time.monotonic()
-    down = lab.ask("fresh.test", timeout=10)
+    # Unbound can spend about 18 seconds retrying the stopped forwarder.
+    down = lab.ask("fresh.test", timeout=30)
     report.observe("First SERVFAIL after the upstream stops", "%.1f s" % (time.monotonic() - started))
     report.check("An upstream outage answers SERVFAIL", "SERVFAIL", describe(down), satisfies(down, "SERVFAIL"))
     observed, ok = lab.batch((("example.test", "A", False, "NXDOMAIN"), ("www.example.test", "A", False, "NXDOMAIN")))
