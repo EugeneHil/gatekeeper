@@ -285,6 +285,15 @@ class GatekeeperServerTests(unittest.TestCase):
                             return "no answer"
                         return answer.rcode
 
+                    def replace_peers(entries, address, name, expected):
+                        os.replace(write_json(peers_path + ".next", entries), peers_path)
+                        deadline = time.monotonic() + 20
+                        while time.monotonic() < deadline:
+                            if ask(address, name) == expected:
+                                return
+                            time.sleep(0.25)
+                        self.fail("Peer update did not take effect: " + diagnose())
+
                     # The first peer's own policy: example.test blocked, later.test left alone.
                     self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NXDOMAIN", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
@@ -297,16 +306,25 @@ class GatekeeperServerTests(unittest.TestCase):
                     self.assertEqual(ask(lab.host, "example.test"), "NOERROR", diagnose())
                     # Withdraw one peer while the service is running. Its zones
                     # must disappear, including the block seen by that peer.
-                    os.replace(write_json(peers_path + ".next", peers[1:]), peers_path)
-                    deadline = time.monotonic() + 20
-                    while time.monotonic() < deadline:
-                        if ask(PEER_ADDRESSES[0], "example.test") == "NOERROR":
-                            break
-                        time.sleep(0.25)
+                    replace_peers(peers[1:], PEER_ADDRESSES[0], "example.test", "NOERROR")
                     self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[0], "later.test"), "NOERROR", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[1], "later.test"), "NXDOMAIN", diagnose())
                     self.assertEqual(ask(PEER_ADDRESSES[1], "example.test"), "NOERROR", diagnose())
+
+                    # The last withdrawal restores the global policy for every address.
+                    replace_peers([], PEER_ADDRESSES[1], "example.test", "NXDOMAIN")
+                    for address in (*PEER_ADDRESSES, "127.0.0.1"):
+                        self.assertEqual(ask(address, "example.test"), "NXDOMAIN", diagnose())
+                        self.assertEqual(ask(address, "later.test"), "NOERROR", diagnose())
+
+                    # Reuse the first address with the second peer's policy.
+                    replacement = [{"address": PEER_ADDRESSES[0], "policy": peers[1]["policy"]}]
+                    replace_peers(replacement, PEER_ADDRESSES[0], "later.test", "NXDOMAIN")
+                    self.assertEqual(ask(PEER_ADDRESSES[0], "example.test"), "NOERROR", diagnose())
+                    for address in (PEER_ADDRESSES[1], "127.0.0.1"):
+                        self.assertEqual(ask(address, "later.test"), "NOERROR", diagnose())
+                        self.assertEqual(ask(address, "example.test"), "NOERROR", diagnose())
                 finally:
                     service.terminate()
                     try:

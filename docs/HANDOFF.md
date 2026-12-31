@@ -63,6 +63,8 @@ The counter lab waits for the CLI to report service startup after its first stat
 
 Concurrent local DNS labs use separate loopback port blocks. Explicit port settings and serve retain the fixed defaults.
 
+The service lab now checks global policy restoration after the last peer leaves and re-enrolment of the same address with a different policy.
+
 ### Panel routes and contracts
 
 Panel server tests bind loopback on an OS-assigned port and connect to the
