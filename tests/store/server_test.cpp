@@ -625,8 +625,11 @@ TEST_F(GatekeeperServerTest, FailedPeerWriteRestoresPolicyAndResolver) {
   std::string error;
   ASSERT_TRUE(server->start(error)) << error;
   auto db = database(error);
-  ASSERT_TRUE(db->execute("CREATE TRIGGER reject_peer BEFORE INSERT ON peers "
-                          "BEGIN SELECT RAISE(ABORT, 'rejected'); END", error)) << error;
+  ASSERT_TRUE(
+      db->execute("CREATE TRIGGER reject_peer BEFORE INSERT ON peers "
+                  "BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+                  error))
+      << error;
   write_file(peers_source, kTwoPeers);
   write_file(policy_source, R"({"version":1,"rules":[]})");
   EXPECT_FALSE(server->poll(error));

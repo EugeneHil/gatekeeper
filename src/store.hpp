@@ -2,8 +2,8 @@
 #define GATEKEEPER_STORE_HPP
 
 #include <cstdint>
-#include <memory>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 

@@ -102,7 +102,7 @@ class GatekeeperServer {
   ServiceOptions options_;
   Commander& commander_;
   ResolverManager manager_;
-  std::chrono::steady_clock::time_point retry_after_{};
+  std::chrono::steady_clock::time_point retry_after_;
   bool pending_peers_ = false;
   mutable std::mutex mutex_;
   std::shared_ptr<PolicyDatabase> database_;

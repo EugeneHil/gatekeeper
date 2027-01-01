@@ -154,7 +154,7 @@ class Statement {
 // the transaction committed.
 bool in_transaction(sqlite3* db, const std::function<bool(std::string&)>& work,
                     std::string& error) {
-  if (!sqlite3_get_autocommit(db)) {
+  if (sqlite3_get_autocommit(db) == 0) {
     return work(error);
   }
   Statement begin(db, "BEGIN IMMEDIATE", error);

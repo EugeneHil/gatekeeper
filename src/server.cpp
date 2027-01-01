@@ -262,10 +262,12 @@ bool GatekeeperServer::start(std::string& error) {
     current_policy_ = policy;
   }
   if (from_source || pending_peers_) {
-    if (!database_->save_configuration([&](std::string& failure) {
-          return (!from_source || database_->save_policy(source_text, failure)) &&
-                 (!pending_peers_ || persist_peers(peers_, failure));
-        }, error)) {
+    if (!database_->save_configuration(
+            [&](std::string& failure) {
+              return (!from_source || database_->save_policy(source_text, failure)) &&
+                     (!pending_peers_ || persist_peers(peers_, failure));
+            },
+            error)) {
       state_ = ServerState::kFailed;
       last_error_ = error;
       return false;
@@ -324,14 +326,16 @@ void GatekeeperServer::sample_stats(std::string& error) {
     return;
   }
   std::string failure;
-  if (database_->save_configuration([&](std::string& detail) {
-        for (const auto& [action, count] : delta) {
-          if (count > 0 && !database_->add_sample(action, "", detail, count)) {
-            return false;
-          }
-        }
-        return true;
-      }, failure)) {
+  if (database_->save_configuration(
+          [&](std::string& detail) {
+            for (const auto& [action, count] : delta) {
+              if (count > 0 && !database_->add_sample(action, "", detail, count)) {
+                return false;
+              }
+            }
+            return true;
+          },
+          failure)) {
     sampler_ = std::move(next);
   } else if (error.empty()) {
     error = failure;
@@ -388,10 +392,12 @@ bool GatekeeperServer::apply_change(const std::string& source, std::shared_ptr<c
     sample_stats(error);
     return false;
   }
-  if (!database_->save_configuration([&](std::string& failure) {
-        return (!policy_changed || database_->save_policy(source, failure)) &&
-               (!peers_changed || persist_peers(specs, failure));
-      }, error)) {
+  if (!database_->save_configuration(
+          [&](std::string& failure) {
+            return (!policy_changed || database_->save_policy(source, failure)) &&
+                   (!peers_changed || persist_peers(specs, failure));
+          },
+          error)) {
     const auto previous = current_policy_ ? current_policy_ : empty_policy();
     const auto restored = manager_.activate(previous, peer_policies(previous));
     if (!restored.accepted) {
