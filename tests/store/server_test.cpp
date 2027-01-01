@@ -585,3 +585,66 @@ TEST_F(GatekeeperServerTest, PollRollsBackWhenTheReloadFails) {
 
   ASSERT_TRUE(server->shutdown(error));
 }
+
+TEST_F(GatekeeperServerTest, RefusedStartupDoesNotPersistPeers) {
+  write_file(peers_source, kTwoPeers);
+  FakeCommander commander;
+  commander.fail_first("unbound-control", "reload", failing("reload failed"), 1);
+  FakeLauncher launcher;
+  FakeProbe probe;
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_FALSE(server->start(error));
+  auto db = database(error);
+  ASSERT_NE(db, nullptr);
+  EXPECT_TRUE(db->peers(error).empty()) << error;
+}
+
+TEST_F(GatekeeperServerTest, IdlePollRestartsResolver) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  const int before = launcher.launches_;
+  commander.fail_first("unbound-control", "status", failing("offline"), 1);
+  ASSERT_TRUE(server->poll(error)) << error;
+  EXPECT_EQ(launcher.launches_, before + 1);
+}
+
+TEST_F(GatekeeperServerTest, FailedPeerWriteRestoresPolicyAndResolver) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  auto db = database(error);
+  ASSERT_TRUE(db->execute("CREATE TRIGGER reject_peer BEFORE INSERT ON peers "
+                          "BEGIN SELECT RAISE(ABORT, 'rejected'); END", error)) << error;
+  write_file(peers_source, kTwoPeers);
+  write_file(policy_source, R"({"version":1,"rules":[]})");
+  EXPECT_FALSE(server->poll(error));
+  EXPECT_EQ(db->latest_policy(error).json, kGoodPolicy);
+  EXPECT_TRUE(db->peers(error).empty());
+  EXPECT_NE(read_file(dir / "state" / "blocks.rpz").find("example.test"), std::string::npos);
+}
+
+TEST_F(GatekeeperServerTest, StatisticsFailureDoesNotRejectAppliedPolicy) {
+  FakeCommander commander;
+  FakeLauncher launcher;
+  FakeProbe probe;
+  probe.answer_.answered = true;
+  probe.answer_.rcode = "NXDOMAIN";
+  auto server = make(commander, launcher, probe);
+  std::string error;
+  ASSERT_TRUE(server->start(error)) << error;
+  commander.fail_first("unbound-control", "stats_noreset", failing("statistics failed"), 1);
+  write_file(policy_source, R"({"version":1,"rules":[]})");
+  EXPECT_TRUE(server->poll(error)) << error;
+}

@@ -9,6 +9,7 @@ using json = nlohmann::json;
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <streambuf>
 #include <string>
 #include <vector>
@@ -42,7 +43,8 @@ TEST(AuditLogTest, AppendsOneLinePerEventWithUtcTimestamps) {
   // One JSON object per line, event first, fields after, timestamp inside.
   EXPECT_NE(first.find("\"event\":\"policy.activated\""), std::string::npos) << first;
   EXPECT_NE(first.find("\"version\":\"3\""), std::string::npos) << first;
-  EXPECT_NE(first.find("\"at\":\"2026-"), std::string::npos) << first;
+  EXPECT_TRUE(std::regex_match(nlohmann::json::parse(first).at("at").get<std::string>(),
+                               std::regex(R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)"))) << first;
   EXPECT_NE(second.find("\"event\":\"resolver.recovered\""), std::string::npos) << second;
   std::error_code remove_ec;
   fs::remove(path, remove_ec);
