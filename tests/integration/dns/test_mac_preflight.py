@@ -20,11 +20,11 @@ class PrivacyTests(unittest.TestCase):
             return "ip_address: 203.0.113.11"
 
         def answer(prompt):
-            if prompt.startswith("Connect"):
+            if prompt.startswith("Activate"):
                 state["connected"] = True
-            elif prompt.startswith("Disconnect"):
+            elif prompt.startswith("Deactivate"):
                 state["connected"] = False
-            return "y" if prompt.startswith(("Recent", "Does")) else ""
+            return "y" if "handshake" in prompt or prompt.startswith("Does") else ""
 
         output = StringIO()
         with patch.object(pilot.sys, "platform", "darwin"), patch.object(pilot.sys.stdin, "isatty", return_value=True), \
@@ -34,6 +34,9 @@ class PrivacyTests(unittest.TestCase):
             pilot.main()
         report = output.getvalue()
         self.assertIn("Pilot address: utun3 192.168.137.2", report)
+        self.assertIn("WireGuard Allowed IPs: 0.0.0.0/0", report)
+        self.assertIn("WireGuard DNS servers: IPv4-1", report)
+        self.assertIn("Handshake: yes", report)
         self.assertIn("DNS and routes match baseline: yes", report)
         self.assertNotIn("203.0.113", report)
         self.assertNotIn("private.example", report)

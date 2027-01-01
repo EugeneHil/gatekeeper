@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive Mac pilot preflight. Run with python3 in Terminal, without sudo."""
+"""Interactive WireGuard preflight for macOS. Run with python3 in Terminal, without sudo."""
 
 import getpass
 import ipaddress
@@ -44,7 +44,9 @@ def profile(value, labels):
             network = ipaddress.ip_network(token, strict=False)
         except ValueError:
             return "unknown"
-        if network.prefixlen == 0 or (network.version == 4 and network.subnet_of(PILOT)):
+        if "/" not in token:
+            entries.append(labels.address(token))
+        elif network.prefixlen == 0 or (network.version == 4 and network.subnet_of(PILOT)):
             entries.append(str(network))
         else:
             entries.append(f"{labels.address(str(network.network_address))}/{network.prefixlen}")
@@ -131,20 +133,22 @@ def main():
         sys.exit("Run interactively in macOS Terminal.")
     labels = Labels()
     version = command("/usr/bin/sw_vers", "-productVersion").strip()
-    build = input("Bridger build number (optional): ").strip()
-    endpoint = getpass.getpass("VPN hostname only (optional, hidden): ").strip()
+    build = input("WireGuard version (optional): ").strip()
+    endpoint = getpass.getpass("WireGuard endpoint hostname only (optional, hidden): ").strip()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", endpoint):
         endpoint = ""
     trace = input("Observe DNS packets with sudo during VPN? [y/N] ").lower() == "y"
     if trace:
         trace = subprocess.run(["/usr/bin/sudo", "-v"]).returncode == 0
-    input("Disconnect Bridger, keep Wi-Fi connected, then press Enter. ")
+    input("Deactivate the WireGuard tunnel, keep Wi-Fi connected, then press Enter. ")
     before = snapshot(labels, endpoint)
-    input("Connect Bridger, wait for the connection, then press Enter. ")
+    input("Activate the WireGuard tunnel, wait for it to become active, then press Enter. ")
     connected = snapshot(labels, endpoint)
-    connected["Bridger routes"] = profile(getpass.getpass("Routes from Bridger (optional, hidden): "), labels)
-    connected["Bridger DNS"] = profile(getpass.getpass("DNS from Bridger (optional, hidden): "), labels)
-    handshake = input("Recent handshake? [y/n/unknown] ").lower()
+    allowed = getpass.getpass("WireGuard > Peer > Allowed IPs (optional, hidden): ")
+    servers = getpass.getpass("WireGuard > Interface > DNS servers (optional, hidden): ")
+    connected["WireGuard Allowed IPs"] = profile(allowed, labels)
+    connected["WireGuard DNS servers"] = profile(servers, labels)
+    handshake = input("WireGuard > Peer > Latest handshake: recent? [y/n/unknown] ").lower()
     connected["Handshake"] = {"y": "yes", "n": "no"}.get(handshake, "unknown")
     if trace:
         interfaces = set(re.findall(r"\b(?:utun|en)\d{1,4}\b", connected["DNS"]))
@@ -153,7 +157,7 @@ def main():
         connected["DNS traffic"] = capture(interfaces, labels)
     else:
         connected["DNS traffic"] = "not tested"
-    input("Disconnect Bridger, wait for Wi-Fi to recover, then press Enter. ")
+    input("Deactivate the WireGuard tunnel, wait for Wi-Fi to recover, then press Enter. ")
     after = snapshot(labels, endpoint)
     after["DNS and routes match baseline"] = "yes" if all(
         before[key] == after[key] and "unknown" not in before[key]
@@ -162,7 +166,7 @@ def main():
     after["Website opens"] = {"y": "yes", "n": "no"}.get(input("Does a website open? [y/n] ").lower(), "unknown")
     print("\n--- Pilot summary ---")
     print("macOS", version if re.fullmatch(r"[0-9.]{1,16}", version) else "unknown")
-    print("Bridger", build if re.fullmatch(r"[0-9.]{1,16}", build) else "unknown")
+    print("WireGuard", build if re.fullmatch(r"[0-9.]{1,16}", build) else "unknown")
     for phase, data in (("Before", before), ("Connected", connected), ("After", after)):
         print(f"\n{phase}")
         for key, value in data.items():
