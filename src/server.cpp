@@ -154,9 +154,7 @@ bool GatekeeperServer::recover_peers(std::string& error) {
       const auto found = stored.find(spec.address);
       same = same && found != stored.end() && found->second == spec.policy_json;
     }
-    if (!same && !persist_peers(specs, error)) {
-      return false;
-    }
+    pending_peers_ = !same;
     peers_ = std::move(specs);
     return true;
   }
@@ -262,19 +260,19 @@ bool GatekeeperServer::start(std::string& error) {
       return false;
     }
     current_policy_ = policy;
-    if (from_source) {
-      // First boot from the source: it becomes the persisted version the next
-      // start recovers.
-      const std::string peers_detail = boot_detail;
-      boot_detail.clear();
-      if (!database_->save_policy(source_text, boot_detail)) {
-        state_ = ServerState::kFailed;
-        last_error_ = "the policy is in force but was not persisted: " + boot_detail;
-        error = last_error_;
-        return false;
-      }
-      boot_detail = peers_detail;
+  }
+  if (from_source || pending_peers_) {
+    if (!database_->save_configuration(
+            [&](std::string& failure) {
+              return (!from_source || database_->save_policy(source_text, failure)) &&
+                     (!pending_peers_ || persist_peers(peers_, failure));
+            },
+            error)) {
+      state_ = ServerState::kFailed;
+      last_error_ = error;
+      return false;
     }
+    pending_peers_ = false;
   }
   last_source_ = source_text;
   have_source_ = !source_text.empty();
@@ -321,12 +319,26 @@ void GatekeeperServer::sample_stats(std::string& error) {
     error = error.empty() ? "the resolver statistics are not readable: " + done.output : error;
     return;
   }
-  for (const auto& [action, count] : sampler_.absorb(done.output)) {
-    for (std::int64_t i = 0; i < count; ++i) {
-      if (!database_->add_sample(action, error)) {
-        return;  // Counting must never break the run; the next poll retries.
-      }
-    }
+  auto next = sampler_;
+  const auto delta = next.absorb(done.output);
+  if (delta.empty()) {
+    sampler_ = std::move(next);
+    return;
+  }
+  std::string failure;
+  if (database_->save_configuration(
+          [&](std::string& detail) {
+            for (const auto& [action, count] : delta) {
+              if (count > 0 && !database_->add_sample(action, "", detail, count)) {
+                return false;
+              }
+            }
+            return true;
+          },
+          failure)) {
+    sampler_ = std::move(next);
+  } else if (error.empty()) {
+    error = failure;
   }
 }
 
@@ -380,18 +392,20 @@ bool GatekeeperServer::apply_change(const std::string& source, std::shared_ptr<c
     sample_stats(error);
     return false;
   }
-  if (policy_changed && !database_->save_policy(source, error)) {
-    error = "the policy is in force but was not persisted: " + error;
+  if (!database_->save_configuration(
+          [&](std::string& failure) {
+            return (!policy_changed || database_->save_policy(source, failure)) &&
+                   (!peers_changed || persist_peers(specs, failure));
+          },
+          error)) {
+    const auto previous = current_policy_ ? current_policy_ : empty_policy();
+    const auto restored = manager_.activate(previous, peer_policies(previous));
+    if (!restored.accepted) {
+      state_ = ServerState::kFailed;
+      error += "; rollback failed: " + restored.detail;
+    }
     last_error_ = error;
     audit("policy.rejected", {{"reason", "store refused"}});
-    sample_stats(error);
-    return false;
-  }
-  if (peers_changed && !persist_peers(specs, error)) {
-    error = "the peers are in force but were not persisted: " + error;
-    last_error_ = error;
-    audit("peers.rejected", {{"reason", "store refused"}});
-    sample_stats(error);
     return false;
   }
   if (policy_changed) {
@@ -415,6 +429,14 @@ bool GatekeeperServer::poll(std::string& error) {
   error.clear();
   if (state_ != ServerState::kRunning) {
     error = "the server is not running";
+    return false;
+  }
+
+  if (std::chrono::steady_clock::now() < retry_after_ || !manager_.ensure_running()) {
+    if (std::chrono::steady_clock::now() >= retry_after_) {
+      retry_after_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    }
+    error = last_error_ = "resolver unavailable";
     return false;
   }
 
@@ -450,11 +472,9 @@ bool GatekeeperServer::poll(std::string& error) {
     return false;
   }
 
-  sample_stats(error);
-  if (error.empty()) {
-    last_error_.clear();
-  }
-  return error.empty();
+  last_error_.clear();
+  sample_stats(last_error_);
+  return true;
 }
 
 bool GatekeeperServer::shutdown(std::string& error) {

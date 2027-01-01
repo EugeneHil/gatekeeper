@@ -22,8 +22,8 @@ data path; it never proxies a query itself.
 | --- | --- |
 | Host | One Windows VPS shared with Guardian Server and WireGuard; rows still to be verified on the host (ADR 0001) |
 | Tunnel | `wg-server`, 192.168.137.1/24, IPv4 NAT for 192.168.137.0/24, forwarding on for IPv4 only |
-| Gatekeeper | 192.168.137.1 on the tunnel: DNS on UDP+TCP 53 for VPN peers only, panel on TCP 9444 |
-| Admin | HTTPS on 192.168.137.1:9444, exclusive exact-address bind, never a wildcard; TCP 9443 is occupied |
+| Gatekeeper | 192.168.137.1 on the tunnel: DNS on UDP+TCP 53 for VPN peers only, panel on TCP 9445 |
+| Admin | HTTPS on 192.168.137.1:9445, exclusive exact-address bind, never a wildcard; TCP 9443 is occupied |
 | Guardian | Unchanged: existing process on 0.0.0.0:8443, its firewall rules preserved |
 | Upstream | Host resolver candidates 8.8.8.8, 8.8.4.4, 1.1.1.1; never forward back to Gatekeeper |
 
@@ -46,7 +46,7 @@ flowchart LR
         GUARD["Guardian Server\nTCP 8443 (untouched)"]
     end
     PEER["Bridger peer\n192.168.137.2"] -- "queries" --> UB
-    PEER -- "HTTPS 9444" --> PANEL
+    PEER -- "HTTPS 9445" --> PANEL
     SVR --- POL
     SVR --- STORE
     SVR --- PANEL
@@ -67,7 +67,7 @@ flowchart LR
 3. **Rename** - candidates move into place atomically.
 4. **Reload** - `unbound-control reload`; the resolver manager restarts a dead
    resolver with its last known-good files before anything is attempted.
-5. **Confirm** - a DNS probe tells a policy NXDOMAIN from an upstream
+5. **Confirm** - peer policies use control-channel confirmation. For global policies with probes configured, a DNS probe tells a policy NXDOMAIN from an upstream
    SERVFAIL, over UDP and confirmed over TCP.
 6. **Roll back** - any failure puts the previous zone files and config back and
    reloads them. Persistence happens only after the resolver accepted.
@@ -89,7 +89,7 @@ boundary; the resolver only sees source addresses.
 ## The panel
 
 [ADR 0007](../adr/0007-web-panel-and-peer-policies.md), accepted 2026-12-27:
-self-hosted HTTPS on 9444 (OpenSSL 3, first-run self-signed certificate), a
+self-hosted HTTPS on 9445 (OpenSSL 3, first-run self-signed certificate), a
 bounded HTTP/1.1 subset, one session with CSRF, the operator password as
 PBKDF2-HMAC-SHA256 in the store's schema version two. Routes: `status`,
 `policy`, `peers` (list, enrol, withdraw - present only while the service

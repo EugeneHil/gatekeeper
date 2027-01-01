@@ -22,7 +22,7 @@ namespace gatekeeper {
 // certificate next to the database; nothing about sessions is persisted.
 struct PanelOptions {
   std::string bind_address;  // an exact IPv4 address, e.g. 192.168.137.1
-  int port = 9444;
+  int port = 9445;
   std::string state_dir;  // panel.crt and panel.key live here
   std::string database_path;
   std::string policy_source_path;  // operator edits are written here

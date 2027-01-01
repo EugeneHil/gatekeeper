@@ -2,6 +2,7 @@
 #define GATEKEEPER_STORE_HPP
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -84,7 +85,8 @@ class PolicyDatabase {
 
   // One aggregate sample for the active policy version on UTC day |day|
   // (YYYY-MM-DD). False when no policy version is active.
-  bool add_sample(CounterAction action, const std::string& day, std::string& error);
+  bool add_sample(CounterAction action, const std::string& day, std::string& error,
+                  std::int64_t count = 1);
   bool add_sample(CounterAction action, std::string& error);  // day = today (UTC)
 
   // Aggregates per day across policy versions, oldest first.
@@ -110,6 +112,7 @@ class PolicyDatabase {
 
   // The enrolled peers (ADR 0007, point 5), oldest first. A second write for
   // an address replaces that row. A peer without an address is rejected.
+  bool save_configuration(const std::function<bool(std::string&)>& work, std::string& error);
   bool set_peer(const PeerRow& peer, std::string& error);
   [[nodiscard]] std::vector<PeerRow> peers(std::string& error) const;
   bool remove_peer(const std::string& address, std::string& error);

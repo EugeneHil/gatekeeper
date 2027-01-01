@@ -1,6 +1,7 @@
 #ifndef GATEKEEPER_SERVER_HPP
 #define GATEKEEPER_SERVER_HPP
 
+#include <chrono>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -101,6 +102,8 @@ class GatekeeperServer {
   ServiceOptions options_;
   Commander& commander_;
   ResolverManager manager_;
+  std::chrono::steady_clock::time_point retry_after_;
+  bool pending_peers_ = false;
   mutable std::mutex mutex_;
   std::shared_ptr<PolicyDatabase> database_;
   std::unique_ptr<AuditLog> audit_;

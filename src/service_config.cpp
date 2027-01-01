@@ -43,7 +43,7 @@ bool parse_panel(const nlohmann::json& document, ServiceConfig& config, std::str
     return false;
   }
   config.panel.bind_address = bind->get<std::string>();
-  if (!optional_int(*panel, "port", 9444, config.panel.port, error)) {
+  if (!optional_int(*panel, "port", 9445, config.panel.port, error)) {
     return false;
   }
   if (config.panel.port <= 0 || config.panel.port > 65535) {

@@ -154,13 +154,21 @@ class Statement {
 // the transaction committed.
 bool in_transaction(sqlite3* db, const std::function<bool(std::string&)>& work,
                     std::string& error) {
+  if (sqlite3_get_autocommit(db) == 0) {
+    return work(error);
+  }
   Statement begin(db, "BEGIN IMMEDIATE", error);
   if (!begin.ready() || !begin.run(error)) {
     return false;
   }
   const bool ok = work(error);
+  if (!ok) {
+    sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    return false;
+  }
   Statement finish(db, ok ? "COMMIT" : "ROLLBACK", error);
   if (!finish.ready() || !finish.run(error)) {
+    sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
     return false;
   }
   if (ok) {
@@ -175,7 +183,7 @@ bool in_transaction(sqlite3* db, const std::function<bool(std::string&)>& work,
 
 struct PolicyDatabase::Impl {
   sqlite3* db = nullptr;
-  mutable std::mutex mutex;
+  mutable std::recursive_mutex mutex;
 };
 
 PolicyDatabase::PolicyDatabase() : impl_(std::make_unique<Impl>()) {}
@@ -276,6 +284,12 @@ PolicyRow PolicyDatabase::policy_version(std::int64_t version, std::string& erro
   row.activated_at = statement.text(2);
   error.clear();
   return row;
+}
+
+bool PolicyDatabase::save_configuration(const std::function<bool(std::string&)>& work,
+                                        std::string& error) {
+  const std::scoped_lock guard(impl_->mutex);
+  return in_transaction(impl_->db, work, error);
 }
 
 bool PolicyDatabase::set_peer(const PeerRow& peer, std::string& error) {
@@ -463,7 +477,8 @@ std::vector<PolicyRow> PolicyDatabase::policies(std::string& error) const {
   return rows;
 }
 
-bool PolicyDatabase::add_sample(CounterAction action, const std::string& day, std::string& error) {
+bool PolicyDatabase::add_sample(CounterAction action, const std::string& day, std::string& error,
+                                std::int64_t count) {
   // The action decides which column gains the sample. The policy version is
   // the active one; the foreign key turns a missing version into a failure.
   const char* column = "error";
@@ -478,12 +493,12 @@ bool PolicyDatabase::add_sample(CounterAction action, const std::string& day, st
                               "INSERT INTO counters (policy_version, day, allow, deny, error) "
                               "VALUES ((SELECT MAX(version) FROM policies WHERE active = 1), ") +
                           (day.empty() ? "date('now')" : "?") + ", " +
-                          (action == CounterAction::kAllow ? "1" : "0") + ", " +
-                          (action == CounterAction::kDeny ? "1" : "0") + ", " +
-                          (action == CounterAction::kError ? "1" : "0") +
+                          (action == CounterAction::kAllow ? std::to_string(count) : "0") + ", " +
+                          (action == CounterAction::kDeny ? std::to_string(count) : "0") + ", " +
+                          (action == CounterAction::kError ? std::to_string(count) : "0") +
                           ") "
                           "ON CONFLICT (policy_version, day) DO UPDATE SET " +
-                          column + " = " + column + " + 1";
+                          column + " = " + column + " + " + std::to_string(count);
   const std::scoped_lock guard(impl_->mutex);
   Statement statement(impl_->db, sql, error);
   if (!statement.ready() || (!day.empty() && !statement.bind(1, day)) || !statement.run(error)) {
